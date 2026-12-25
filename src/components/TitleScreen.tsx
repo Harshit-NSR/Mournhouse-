@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
-import { Maximize2, Minimize2, SlidersHorizontal, Volume2, VolumeX, X } from 'lucide-react';
+import { FolderSync, Maximize2, Minimize2, SlidersHorizontal, Smartphone, Volume2, VolumeX, X } from 'lucide-react';
+import { DriveImportModal } from './DriveImportModal';
+import { ApkExportModal } from './ApkExportModal';
 import titleBg from '../assets/images/title_mansion_exterior_1797855363620.jpg';
 import {
   DIFFICULTY_PRESETS,
@@ -38,6 +40,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onPreviewSound,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [driveOpen, setDriveOpen] = useState(false);
+  const [apkOpen, setApkOpen] = useState(false);
 
   const applyPreset = (preset: Exclude<DifficultyPreset, 'custom'>) => {
     const base = DIFFICULTY_PRESETS[preset];
@@ -204,6 +208,24 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 <span>Custom Settings</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDriveOpen(true)}
+                aria-expanded={driveOpen}
+                className="min-h-[46px] [@media(max-height:460px)]:min-h-[36px] inline-flex items-center gap-2 px-4 [@media(max-height:460px)]:px-3.5 border border-[#b8914f]/45 bg-[#0d0f14]/80 text-[#f3ebd9] text-sm [@media(max-height:460px)]:text-xs font-medium transition-colors hover:border-[#b8914f] hover:bg-[#b8914f]/15 whitespace-nowrap shrink-0"
+              >
+                <FolderSync className="h-3.5 w-3.5 text-[#b8914f]" />
+                <span>Drive Assets</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setApkOpen(true)}
+                aria-expanded={apkOpen}
+                className="min-h-[46px] [@media(max-height:460px)]:min-h-[36px] inline-flex items-center gap-2 px-4 [@media(max-height:460px)]:px-3.5 border border-emerald-500/50 bg-[#0d0f14]/80 text-emerald-200 text-sm [@media(max-height:460px)]:text-xs font-medium transition-colors hover:border-emerald-400 hover:bg-emerald-950/20 whitespace-nowrap shrink-0"
+              >
+                <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
+                <span>Get APK / PWA</span>
               </button>
             </div>
           </div>
@@ -513,6 +535,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         </div>
       )}
+
+      <DriveImportModal open={driveOpen} onClose={() => setDriveOpen(false)} />
+      <ApkExportModal open={apkOpen} onClose={() => setApkOpen(false)} />
     </div>
   );
 };

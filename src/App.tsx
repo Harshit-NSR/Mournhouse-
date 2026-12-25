@@ -1,17 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import { GameHud } from './components/GameHud';
+import { KeypadModal } from './components/KeypadModal';
 import { LoadingScreen } from './components/LoadingScreen';
 import { StatusModal } from './components/StatusModal';
 import { TitleScreen } from './components/TitleScreen';
 import { HorrorAudioEngine } from './game/audio';
 import { MournhouseEngine3D, afterDraw } from './game/engine3d';
+import { onAllGlbAssetsReady, preloadCriticalGlbAssets, preloadMansionGlbAssets } from './game/glbAssets';
+import { hasLineOfSight } from './game/pathfinding';
 import {
   buildHudSnapshot,
   createInitialWorldState,
+  findNearestInteractable,
   resumeNextDay,
   startWakeCutscene,
   stepSimulation,
+  submitExitKeypadCode,
+  toggleDrawerSection,
 } from './game/rules';
 import {
   DEFAULT_SETTINGS,
@@ -271,25 +277,43 @@ export default function App() {
     audioRef.current = audio;
 
     const autostart = new URLSearchParams(window.location.search).get('autostart') === '1';
+    let unsubAllReady: (() => void) | null = null;
 
     const boot = async () => {
       try {
         if (cancelled) return;
         setLoadProgress(26);
-        setLoadStage('Synthesizing 3D mansion surfaces');
-        await new Promise((r) => setTimeout(r, 70));
+        setLoadStage('Loading 3D mansion models & textures');
+        const allPromise = preloadMansionGlbAssets();
+        await Promise.race([
+          preloadCriticalGlbAssets(),
+          new Promise<void>((r) => setTimeout(r, 18000)),
+        ]);
+        await Promise.race([
+          allPromise,
+          new Promise<void>((r) => setTimeout(r, 2500)),
+        ]);
 
         if (cancelled || !mountRef.current) return;
+        setLoadProgress(56);
+        setLoadStage('Synthesizing 3D mansion surfaces');
         const engine = new MournhouseEngine3D(
           mountRef.current,
           settingsRef.current.graphicsQuality,
           settingsRef.current.darkness
         );
         engineRef.current = engine;
+        const criticalRef = preloadCriticalGlbAssets().then(() => {
+          if (!cancelled) engine.refreshGlbAssets();
+        });
+        void criticalRef;
+        unsubAllReady = onAllGlbAssetsReady(() => {
+          if (!cancelled) engine.refreshGlbAssets();
+        });
 
-        setLoadProgress(65);
+        setLoadProgress(76);
         setLoadStage('Constructing ground & upper floors');
-        await new Promise((r) => setTimeout(r, 70));
+        await new Promise((r) => setTimeout(r, 50));
 
         if (cancelled) {
           engine.dispose();
@@ -333,6 +357,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      unsubAllReady?.();
       engineRef.current?.dispose();
       engineRef.current = null;
       audio.dispose();
@@ -425,7 +450,8 @@ export default function App() {
           world.entity.distToPlayer,
           true,
           world.settings.entityEnabled,
-          world.entity.mode
+          world.entity.mode,
+          world.entity.seesPlayer
         );
 
         if (world.phase !== 'playing') {
@@ -494,6 +520,10 @@ export default function App() {
       }
 
       if (phase === 'playing') {
+        if (worldRef.current?.keypadOpen) {
+          // Let KeypadModal handle digits, Backspace, Enter, and Escape cleanly
+          return;
+        }
         if (e.code === 'Escape' || e.code === 'KeyP') {
           if (worldRef.current) {
             worldRef.current.phase = 'paused';
@@ -503,11 +533,56 @@ export default function App() {
           return;
         }
         if (!e.repeat) {
-          if (e.code === 'KeyE' || e.code === 'Space') pendingInputRef.current.interactPressed = true;
+          if (e.code === 'KeyE' || e.code === 'Space') {
+            const w = worldRef.current;
+            const pr = w ? findNearestInteractable(w) : null;
+            if (w && pr?.kind === 'exit' && pr.actionText === 'Enter Code') {
+              w.keypadOpen = true;
+              keysRef.current.clear();
+              touchMoveRef.current = { forward: 0, strafe: 0 };
+              try {
+                if (document.pointerLockElement) document.exitPointerLock?.();
+              } catch {
+                // ignore
+              }
+              setHud(buildHudSnapshot(w));
+              return;
+            }
+            pendingInputRef.current.interactPressed = true;
+          }
           if (e.code === 'KeyQ') pendingInputRef.current.dropPressed = true;
           if (e.code === 'KeyC') pendingInputRef.current.crouchToggle = true;
           if (e.code === 'KeyF') pendingInputRef.current.flashlightPressed = true;
           if (e.code === 'KeyR') pendingInputRef.current.flarePressed = true;
+          if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+            const w = worldRef.current;
+            if (w && !w.player.hidingInFixtureUid && w.cutscene.kind === 'none') {
+              const p = w.player;
+              const sec = (e.code === 'Digit1' ? 0 : e.code === 'Digit2' ? 1 : 2) as 0 | 1 | 2;
+              const lookX = Math.cos(p.angle);
+              const lookZ = Math.sin(p.angle);
+              let bestUid: string | null = null;
+              let bestScore = Infinity;
+              for (const f of w.fixtures) {
+                if (f.type !== 'drawer_cabinet' || f.floor !== p.floor) continue;
+                const dx = f.x - p.x;
+                const dz = f.z - p.z;
+                const dist = Math.hypot(dx, dz);
+                if (dist > 2.25) continue;
+                const dot = dist < 0.01 ? 1 : (dx * lookX + dz * lookZ) / dist;
+                if (dot < 0.35) continue;
+                if (!hasLineOfSight(w.floors, w.doors, p.floor, p.x, p.z, f.floor, f.x, f.z, 3.2)) continue;
+                const score = dist + (1 - dot) * 0.85;
+                if (score < bestScore) {
+                  bestScore = score;
+                  bestUid = f.uid;
+                }
+              }
+              if (bestUid && toggleDrawerSection(w, bestUid, sec)) {
+                setHud(buildHudSnapshot(w));
+              }
+            }
+          }
         }
         keysRef.current.add(e.code);
       } else if (phase === 'paused' && (e.code === 'Escape' || e.code === 'KeyP')) {
@@ -659,6 +734,15 @@ export default function App() {
           }}
           onInteract={() => {
             audioRef.current?.unlock();
+            const w = worldRef.current;
+            const pr = w ? findNearestInteractable(w) : null;
+            if (w && pr?.kind === 'exit' && pr.actionText === 'Enter Code') {
+              w.keypadOpen = true;
+              keysRef.current.clear();
+              touchMoveRef.current = { forward: 0, strafe: 0 };
+              setHud(buildHudSnapshot(w));
+              return;
+            }
             pendingInputRef.current.interactPressed = true;
           }}
           onDrop={() => {
@@ -700,6 +784,31 @@ export default function App() {
           onTouchLookDelta={(yawDelta, pitchDelta) => {
             pendingInputRef.current.turnDelta += yawDelta;
             pendingInputRef.current.pitchDelta += pitchDelta;
+          }}
+        />
+      )}
+
+      {phase === 'playing' && hud.keypadOpen && (
+        <KeypadModal
+          hasSeenCode={hud.hasSeenCode}
+          knownCode={hud.exitDoorCode}
+          onSubmit={(code) => {
+            const w = worldRef.current;
+            if (!w) return { ok: false, message: 'Unavailable' };
+            const res = submitExitKeypadCode(w, code);
+            if (w.pendingAudio.length > 0) {
+              const cues = w.pendingAudio.splice(0);
+              for (let i = 0; i < cues.length; i++) audioRef.current?.playCue(cues[i]);
+            }
+            setHud(buildHudSnapshot(w));
+            return res;
+          }}
+          onClose={() => {
+            if (worldRef.current) {
+              worldRef.current.keypadOpen = false;
+              setHud(buildHudSnapshot(worldRef.current));
+            }
+            engineRef.current?.getCanvas().focus();
           }}
         />
       )}

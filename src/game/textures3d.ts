@@ -3,22 +3,40 @@ import * as THREE from 'three';
 export interface TextureBundle {
   wallpaper: THREE.CanvasTexture;
   wallpaperBump: THREE.CanvasTexture;
+  wallpaperNormal: THREE.CanvasTexture;
+  wallpaperRoughness: THREE.CanvasTexture;
   plasterWall: THREE.CanvasTexture;
   plasterBump: THREE.CanvasTexture;
+  plasterNormal: THREE.CanvasTexture;
+  plasterRoughness: THREE.CanvasTexture;
   mahogany: THREE.CanvasTexture;
   mahoganyBump: THREE.CanvasTexture;
+  mahoganyNormal: THREE.CanvasTexture;
+  mahoganyRoughness: THREE.CanvasTexture;
   tileWall: THREE.CanvasTexture;
   tileBump: THREE.CanvasTexture;
+  tileNormal: THREE.CanvasTexture;
+  tileRoughness: THREE.CanvasTexture;
   stoneWall: THREE.CanvasTexture;
   stoneBump: THREE.CanvasTexture;
+  stoneNormal: THREE.CanvasTexture;
+  stoneRoughness: THREE.CanvasTexture;
   atticWood: THREE.CanvasTexture;
   atticBump: THREE.CanvasTexture;
+  atticNormal: THREE.CanvasTexture;
+  atticRoughness: THREE.CanvasTexture;
   floralWall: THREE.CanvasTexture;
   floralBump: THREE.CanvasTexture;
+  floralNormal: THREE.CanvasTexture;
+  floralRoughness: THREE.CanvasTexture;
   bookshelf: THREE.CanvasTexture;
   bookshelfBump: THREE.CanvasTexture;
+  bookshelfNormal: THREE.CanvasTexture;
+  bookshelfRoughness: THREE.CanvasTexture;
   doorWood: THREE.CanvasTexture;
   doorWoodBump: THREE.CanvasTexture;
+  doorNormal: THREE.CanvasTexture;
+  doorRoughness: THREE.CanvasTexture;
   cellarDoorWood: THREE.CanvasTexture;
   frontDoorWood: THREE.CanvasTexture;
   floorWood: THREE.CanvasTexture;
@@ -29,6 +47,7 @@ export interface TextureBundle {
   floorStone: THREE.CanvasTexture;
   floorDirt: THREE.CanvasTexture;
   ceilingPlaster: THREE.CanvasTexture;
+  ceilingNormal: THREE.CanvasTexture;
   grannyDress: THREE.CanvasTexture;
   grannyCardigan: THREE.CanvasTexture;
   grannyFace: THREE.CanvasTexture;
@@ -198,6 +217,72 @@ function configureTex(
   tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
+}
+
+function canvasToNormalAndRoughness(
+  bumpCanvas: HTMLCanvasElement,
+  strength = 3.2,
+  roughMin = 0.56,
+  roughMax = 0.94
+): { normalCanvas: HTMLCanvasElement; roughCanvas: HTMLCanvasElement } {
+  const w = bumpCanvas.width;
+  const h = bumpCanvas.height;
+  const bCtx = bumpCanvas.getContext('2d')!;
+  const src = bCtx.getImageData(0, 0, w, h).data;
+
+  const [nC, nCtx] = makeCanvas(w, h);
+  const nImg = nCtx.createImageData(w, h);
+  const nd = nImg.data;
+
+  const [rC, rCtx] = makeCanvas(w, h);
+  const rImg = rCtx.createImageData(w, h);
+  const rd = rImg.data;
+
+  const sampleH = (x: number, y: number): number => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    return src[(wy * w + wx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const hVal = src[idx] / 255;
+
+      const tl = sampleH(x - 1, y - 1);
+      const t = sampleH(x, y - 1);
+      const tr = sampleH(x + 1, y - 1);
+      const l = sampleH(x - 1, y);
+      const r = sampleH(x + 1, y);
+      const bl = sampleH(x - 1, y + 1);
+      const b = sampleH(x, y + 1);
+      const br = sampleH(x + 1, y + 1);
+
+      const dX = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dY = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const nx = -dX;
+      const ny = -dY;
+      const nz = 1.0;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+
+      nd[idx] = Math.round((nx * invLen * 0.5 + 0.5) * 255);
+      nd[idx + 1] = Math.round((ny * invLen * 0.5 + 0.5) * 255);
+      nd[idx + 2] = Math.round((nz * invLen * 0.5 + 0.5) * 255);
+      nd[idx + 3] = 255;
+
+      // Recessed crevices are rougher/grimy; raised surfaces hold slight polish
+      const rough = roughMin + (1 - hVal) * (roughMax - roughMin);
+      const rByte = Math.max(0, Math.min(255, Math.round(rough * 255)));
+      rd[idx] = rByte;
+      rd[idx + 1] = rByte;
+      rd[idx + 2] = rByte;
+      rd[idx + 3] = 255;
+    }
+  }
+
+  nCtx.putImageData(nImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+  return { normalCanvas: nC, roughCanvas: rC };
 }
 
 export function buildTextureBundle(maxAnisotropy = 2): TextureBundle {
@@ -1380,25 +1465,54 @@ export function buildTextureBundle(maxAnisotropy = 2): TextureBundle {
   cw.fillStyle = cwDust;
   cw.fillRect(0, 0, 128, 128);
 
+  const wpNR = canvasToNormalAndRoughness(wpBC, 3.6, 0.58, 0.94);
+  const plNR = canvasToNormalAndRoughness(plBC, 3.4, 0.62, 0.96);
+  const mhNR = canvasToNormalAndRoughness(mhBC, 3.2, 0.44, 0.86);
+  const tlNR = canvasToNormalAndRoughness(tlBC, 3.8, 0.40, 0.88);
+  const stNR = canvasToNormalAndRoughness(stBC, 4.4, 0.68, 0.98);
+  const atNR = canvasToNormalAndRoughness(atBC, 4.0, 0.66, 0.96);
+  const flNR = canvasToNormalAndRoughness(flBC, 3.4, 0.56, 0.94);
+  const bkNR = canvasToNormalAndRoughness(bkBC, 3.6, 0.54, 0.90);
+  const drNR = canvasToNormalAndRoughness(drBC, 3.5, 0.46, 0.88);
+  const clNR = canvasToNormalAndRoughness(clC, 2.8, 0.72, 0.96);
+
   return {
     wallpaper: reg(configureTex(wpC, true, aniso)),
     wallpaperBump: reg(configureTex(wpBC, false, aniso)),
+    wallpaperNormal: reg(configureTex(wpNR.normalCanvas, false, aniso)),
+    wallpaperRoughness: reg(configureTex(wpNR.roughCanvas, false, aniso)),
     plasterWall: reg(configureTex(plC, true, aniso)),
     plasterBump: reg(configureTex(plBC, false, aniso)),
+    plasterNormal: reg(configureTex(plNR.normalCanvas, false, aniso)),
+    plasterRoughness: reg(configureTex(plNR.roughCanvas, false, aniso)),
     mahogany: reg(configureTex(mhC, true, aniso)),
     mahoganyBump: reg(configureTex(mhBC, false, aniso)),
+    mahoganyNormal: reg(configureTex(mhNR.normalCanvas, false, aniso)),
+    mahoganyRoughness: reg(configureTex(mhNR.roughCanvas, false, aniso)),
     tileWall: reg(configureTex(tlC, true, aniso)),
     tileBump: reg(configureTex(tlBC, false, aniso)),
+    tileNormal: reg(configureTex(tlNR.normalCanvas, false, aniso)),
+    tileRoughness: reg(configureTex(tlNR.roughCanvas, false, aniso)),
     stoneWall: reg(configureTex(stC, true, aniso)),
     stoneBump: reg(configureTex(stBC, false, aniso)),
+    stoneNormal: reg(configureTex(stNR.normalCanvas, false, aniso)),
+    stoneRoughness: reg(configureTex(stNR.roughCanvas, false, aniso)),
     atticWood: reg(configureTex(atC, true, aniso)),
     atticBump: reg(configureTex(atBC, false, aniso)),
+    atticNormal: reg(configureTex(atNR.normalCanvas, false, aniso)),
+    atticRoughness: reg(configureTex(atNR.roughCanvas, false, aniso)),
     floralWall: reg(configureTex(flC, true, aniso)),
     floralBump: reg(configureTex(flBC, false, aniso)),
+    floralNormal: reg(configureTex(flNR.normalCanvas, false, aniso)),
+    floralRoughness: reg(configureTex(flNR.roughCanvas, false, aniso)),
     bookshelf: reg(configureTex(bkC, true, aniso)),
     bookshelfBump: reg(configureTex(bkBC, false, aniso)),
+    bookshelfNormal: reg(configureTex(bkNR.normalCanvas, false, aniso)),
+    bookshelfRoughness: reg(configureTex(bkNR.roughCanvas, false, aniso)),
     doorWood: reg(configureTex(drC, true, aniso)),
     doorWoodBump: reg(configureTex(drBC, false, aniso)),
+    doorNormal: reg(configureTex(drNR.normalCanvas, false, aniso)),
+    doorRoughness: reg(configureTex(drNR.roughCanvas, false, aniso)),
     cellarDoorWood: reg(configureTex(cdC, true, aniso)),
     frontDoorWood: reg(configureTex(fdC, true, aniso)),
     floorWood: reg(configureTex(fwC, true, aniso, 1, 1)),
@@ -1409,6 +1523,7 @@ export function buildTextureBundle(maxAnisotropy = 2): TextureBundle {
     floorStone: reg(configureTex(fsC, true, aniso, 1, 1)),
     floorDirt: reg(configureTex(fd2C, true, aniso, 1, 1)),
     ceilingPlaster: reg(configureTex(clC, true, aniso, 1, 1)),
+    ceilingNormal: reg(configureTex(clNR.normalCanvas, false, aniso, 1, 1)),
     grannyDress: reg(configureTex(gdC, true, aniso)),
     grannyCardigan: reg(configureTex(gcC, true, aniso)),
     grannyFace: reg(configureTex(gfC, true, aniso)),

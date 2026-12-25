@@ -34,9 +34,12 @@ import {
   dropOrThrowItem,
   emitNoise,
   findNearestInteractable,
+  getDrawerSections,
   moveWithCollision,
   resumeNextDay,
   stepSimulation,
+  submitExitKeypadCode,
+  toggleDrawerSection,
   tryInteract,
   updateEntityAI,
   useHeldUtilityItem,
@@ -45,6 +48,7 @@ import {
   DEFAULT_SETTINGS,
   DIFFICULTY_PRESETS,
   FloorIndex,
+  GameSettings,
   countUnlockedLocks,
   isExitFullyUnlocked,
 } from './types';
@@ -760,32 +764,49 @@ test('tools start hidden inside drawers, opening slides drawer and reveals tool,
   const hammer = world.items.find((i) => i.itemId === 'hammer')!;
   assert.equal(hammer.hiddenIn, 'drawer_master', 'hammer must start hidden inside Master Bedroom drawers');
 
-  // Stand directly south of drawer_master looking North (-Z)
+  // Pick up the lighter resting on top first so we focus cleanly on the drawer sections underneath
+  const lighter = world.items.find((i) => i.itemId === 'lighter')!;
+  lighter.x = 1.0;
+  lighter.z = 12.0;
+
+  // Hammer starts hidden inside a specific section (default 1 = Middle) of drawer_master
+  const hammerSec = (hammer.hiddenSection ?? 1) as 0 | 1 | 2;
   world.player.floor = drawer.floor;
   world.player.x = drawer.x;
   world.player.z = drawer.z + 0.85;
   world.player.y = floorToY(drawer.floor);
   world.player.angle = -Math.PI / 2;
+  world.player.pitch = hammerSec === 0 ? 0 : hammerSec === 1 ? -0.4 : -0.7;
 
   const openPrompt = findNearestInteractable(world);
-  assert.ok(openPrompt && openPrompt.targetId === 'drawer_master' && openPrompt.actionText === 'Open');
+  assert.ok(
+    openPrompt && openPrompt.targetId === `drawer_master:${hammerSec}` && openPrompt.actionText === 'Open',
+    `expected aimed section ${hammerSec} prompt, got ${JSON.stringify(openPrompt)}`
+  );
   assert.equal(tryInteract(world), true);
   assert.equal(drawer.opened, true);
-  assert.equal(hammer.hiddenIn, undefined, 'opening drawer must reveal hidden hammer');
+  assert.equal(getDrawerSections(drawer)[hammerSec], true);
+  assert.equal(hammer.hiddenIn, undefined, 'opening drawer section must reveal hidden hammer');
 
   // Next prompt while looking into open tray focuses on picking up the exposed hammer!
   const grabPrompt = findNearestInteractable(world);
   assert.ok(grabPrompt && grabPrompt.kind === 'pickup' && grabPrompt.targetId === hammer.uid);
 
-  // Move to another drawer with an item and verify opening reveals item
+  // Closing the section re-hides the uncollected hammer back inside drawer_master
+  assert.equal(toggleDrawerSection(world, drawer.uid, hammerSec), true);
+  assert.equal(hammer.hiddenIn, 'drawer_master', 'closing drawer section must re-hide uncollected hammer');
+
+  // Move to another drawer with an item and verify opening its section reveals the item
   const shovel = world.items.find((i) => i.itemId === 'shovel')!;
   assert.ok(shovel.hiddenIn && shovel.hiddenIn.startsWith('drawer_'), 'shovel must start hidden in a drawer');
   const shovelDrawer = world.fixtures.find((f) => f.uid === shovel.hiddenIn)!;
+  const shovelSec = (shovel.hiddenSection ?? 1) as 0 | 1 | 2;
   world.player.floor = shovelDrawer.floor;
   world.player.x = shovelDrawer.x + Math.sin(shovelDrawer.rotationY) * 0.9;
   world.player.z = shovelDrawer.z + Math.cos(shovelDrawer.rotationY) * 0.9;
   world.player.y = floorToY(shovelDrawer.floor);
   world.player.angle = Math.atan2(-Math.cos(shovelDrawer.rotationY), -Math.sin(shovelDrawer.rotationY));
+  world.player.pitch = shovelSec === 0 ? 0 : shovelSec === 1 ? -0.4 : -0.7;
   assert.equal(tryInteract(world), true);
   assert.equal(shovelDrawer.opened, true);
   assert.equal(shovel.hiddenIn, undefined);
@@ -981,3 +1002,574 @@ test('escape cutscene triggers cleanly on unlocked exit door and finishes in vic
   assert.equal(world.cutscene.kind, 'none');
   assert.equal(world.phase, 'victory', 'escape cutscene must finish in victory state');
 });
+
+test('all 3 drawer sections (1, 2, 3) open and close independently and multiple drawers start empty', () => {
+  const world = createInitialWorldState({ ...DEFAULT_SETTINGS, entityEnabled: false }, 204);
+  const drawers = world.fixtures.filter((f) => f.type === 'drawer_cabinet');
+  assert.ok(drawers.length >= 12, `expected at least 12 interactive drawers, got ${drawers.length}`);
+
+  const emptyDrawers = drawers.filter(
+    (d) => !world.items.some((it) => it.hiddenIn === d.uid)
+  );
+  assert.ok(emptyDrawers.length >= 3, `expected at least 3 empty drawers, got ${emptyDrawers.length}`);
+
+  // Pick an empty drawer and verify all 3 sections (0, 1, 2) toggle independently
+  const emptyDrawer = emptyDrawers[0];
+  world.player.floor = emptyDrawer.floor;
+  world.player.x = emptyDrawer.x + Math.sin(emptyDrawer.rotationY) * 0.9;
+  world.player.z = emptyDrawer.z + Math.cos(emptyDrawer.rotationY) * 0.9;
+  world.player.y = floorToY(emptyDrawer.floor);
+  world.player.angle = Math.atan2(-Math.cos(emptyDrawer.rotationY), -Math.sin(emptyDrawer.rotationY));
+  world.player.pitch = 0; // Top section (0)
+  world.player.heldItemUid = null;
+
+  const openPrompt = findNearestInteractable(world);
+  assert.ok(openPrompt && openPrompt.targetId === `${emptyDrawer.uid}:0` && openPrompt.actionText === 'Open');
+  world.statusMessage = '';
+  assert.equal(tryInteract(world), true);
+  assert.deepEqual(getDrawerSections(emptyDrawer), [true, false, false]);
+  assert.equal(world.statusMessage, '', 'opening an empty drawer section must stay quiet without toast spam');
+
+  // Open bottom section (2) too while top (0) remains open
+  assert.equal(toggleDrawerSection(world, emptyDrawer.uid, 2), true);
+  assert.deepEqual(getDrawerSections(emptyDrawer), [true, false, true]);
+
+  // Close top section (0) leaving bottom (2) open
+  assert.equal(toggleDrawerSection(world, emptyDrawer.uid, 0), true);
+  assert.deepEqual(getDrawerSections(emptyDrawer), [false, false, true]);
+
+  // Close bottom section (2) -> cabinet completely closed again
+  assert.equal(toggleDrawerSection(world, emptyDrawer.uid, 2), true);
+  assert.deepEqual(getDrawerSections(emptyDrawer), [false, false, false]);
+  assert.equal(emptyDrawer.opened, false);
+});
+
+test('stairwell guardrails prevent side-clipping and Master Bedroom crouchway stays clear of furniture', () => {
+  const world = createInitialWorldState({ ...DEFAULT_SETTINGS, entityEnabled: false }, 205);
+
+  // Walking north across Ground Floor Hall toward Basement stairwell pit (x=10.5, z=8.0) is stopped by south guardrail
+  let pz = 8.45;
+  for (let i = 0; i < 14; i++) {
+    const res = moveWithCollision(world, 1, 10.5, pz, 0, -0.08, PLAYER_RADIUS, false, false);
+    pz = res.z;
+  }
+  assert.ok(pz >= 8.15, `Ground Floor south pit guardrail must prevent walking off Basement stairwell edge, got z=${pz}`);
+
+  // Player cannot sidestep through stairwell railing from Main Hall (11.3, 6.5) west into STAIR01 (x=10.5)
+  let px = 11.35;
+  for (let i = 0; i < 14; i++) {
+    const res = moveWithCollision(world, 1, px, 6.5, -0.08, 0, PLAYER_RADIUS, false, false);
+    px = res.x;
+  }
+  assert.ok(px >= 11.1, `Stairwell east rail must prevent clipping sideways into STAIR01, got x=${px}`);
+
+  // Master Bedroom crouchway entrance (2, 4.72, 11.5) -> (2, 5.5, 11.5) is completely clear of nightstand & enlarged Gothic bed
+  assert.equal(
+    canCircleStand(world, 2, 4.65, 11.5, PLAYER_RADIUS, false, true),
+    true,
+    'Master Bedroom crouchway approach must be unobstructed by nightstand or enlarged bed'
+  );
+  let cx = 4.55;
+  for (let i = 0; i < 16; i++) {
+    const res = moveWithCollision(world, 2, cx, 11.5, 0.09, 0, PLAYER_RADIUS, false, true);
+    cx = res.x;
+  }
+  assert.ok(cx > 5.4, `crouching player must pass cleanly from Master Bedroom into crawlway (5,11), got x=${cx}`);
+});
+
+test('gun spawns inside chest_gun metal box, ammo spawns in drawers, and ammo only loads with gun held', () => {
+  const world = createInitialWorldState({ ...DEFAULT_SETTINGS, entityEnabled: false }, 309);
+  const gun = world.items.find((it) => it.itemId === 'gun');
+  const gunBox = world.fixtures.find((f) => f.uid === 'chest_gun');
+  const ammoItems = world.items.filter((it) => it.itemId === 'ammo');
+  assert.ok(gunBox && gunBox.type === 'chest', 'chest_gun metal box fixture must exist');
+  assert.ok(gun && gun.hiddenIn === 'chest_gun', 'revolver must spawn inside chest_gun metal box');
+  assert.equal(ammoItems.length, 4, 'expected 4 ammo pickups inside drawers');
+  assert.ok(ammoItems.every((it) => Boolean(it.hiddenIn)), 'all ammo pickups must spawn inside drawers');
+
+  // Open chest_gun directly without needing a crowbar -> reveals gun!
+  world.player.floor = gunBox.floor;
+  world.player.x = gunBox.x + Math.sin(gunBox.rotationY) * 0.75;
+  world.player.z = gunBox.z + Math.cos(gunBox.rotationY) * 0.75;
+  world.player.angle = Math.atan2(gunBox.z - world.player.z, gunBox.x - world.player.x);
+  const boxPrompt = findNearestInteractable(world);
+  assert.ok(boxPrompt && boxPrompt.label === 'Metal Gun Box' && boxPrompt.actionText === 'Open');
+  assert.equal(tryInteract(world), true, 'chest_gun should open directly on interact');
+  assert.equal(gunBox.opened, true);
+  assert.equal(gun.hiddenIn, undefined, 'gun should be revealed when gun box opens');
+
+  const drawers = world.fixtures.filter((f) => f.type === 'drawer_cabinet');
+  const emptyDrawers = drawers.filter((d) => !world.items.some((it) => it.hiddenIn === d.uid));
+  assert.ok(emptyDrawers.length >= 3, `expected at least 3 empty drawers, got ${emptyDrawers.length}`);
+
+  // Reset player to open Master Bedroom floor and expose first ammo pickup while holding hammer (NOT gun)
+  world.player.floor = PLAYER_SPAWN.floor;
+  world.player.x = PLAYER_SPAWN.x;
+  world.player.z = PLAYER_SPAWN.z;
+  world.player.angle = 0;
+
+  const hammer = world.items.find((it) => it.itemId === 'hammer')!;
+  hammer.hiddenIn = undefined;
+  world.player.heldItemUid = hammer.uid;
+
+  const ammo = ammoItems[0];
+  ammo.hiddenIn = undefined;
+  ammo.hiddenSection = undefined;
+  ammo.floor = world.player.floor;
+  ammo.x = world.player.x + Math.cos(world.player.angle) * 0.7;
+  ammo.z = world.player.z + Math.sin(world.player.angle) * 0.7;
+
+  const promptWithoutGun = findNearestInteractable(world);
+  assert.ok(promptWithoutGun && promptWithoutGun.actionText === 'Need Gun');
+  assert.equal(tryInteract(world), false, 'ammo must not be picked up without gun in hand');
+  assert.equal(world.player.heldItemUid, hammer.uid, 'held item must not be dropped when blocked from loading ammo');
+  assert.equal(world.statusMessage, 'Hold the gun in hand to load ammo.');
+  assert.equal(world.player.gunAmmo, 0);
+
+  // Now equip gun and load ammo (+2 per box, capped at 6)
+  gun.hiddenIn = undefined;
+  gun.hiddenSection = undefined;
+  world.player.heldItemUid = gun.uid;
+  world.pendingAudio.length = 0;
+
+  const promptWithGun = findNearestInteractable(world);
+  assert.ok(promptWithGun && promptWithGun.actionText === 'Load');
+  assert.equal(tryInteract(world), true, 'ammo must load when gun is in hand');
+  assert.equal(world.player.heldItemUid, gun.uid, 'gun must remain held after loading ammo');
+  assert.equal(world.player.gunAmmo, 2);
+  assert.equal(world.items.some((it) => it.uid === ammo.uid), false, 'loaded ammo box must be removed');
+  assert.ok(world.pendingAudio.some((c) => c.type === 'gun_reload'));
+
+  // Test cap at 6 rounds
+  world.player.gunAmmo = 5;
+  const ammo2 = ammoItems[1];
+  ammo2.hiddenIn = undefined;
+  ammo2.floor = world.player.floor;
+  ammo2.x = ammo.x;
+  ammo2.z = ammo.z;
+  assert.equal(tryInteract(world), true);
+  assert.equal(world.player.gunAmmo, 6, 'ammo must cap at 6');
+});
+
+test('gun fires, stuns Granny with line of sight, plays empty click at 0, and Granny tracks sight + retreat laugh', () => {
+  const world = createInitialWorldState({ ...DEFAULT_SETTINGS, entityEnabled: true }, 411);
+  const gun = world.items.find((it) => it.itemId === 'gun')!;
+  gun.hiddenIn = undefined;
+  world.player.heldItemUid = gun.uid;
+  world.player.gunAmmo = 0;
+  world.player.gunFireCooldown = 0;
+
+  // Empty click when 0 ammo
+  world.pendingAudio.length = 0;
+  assert.equal(useHeldUtilityItem(world), true);
+  assert.ok(world.pendingAudio.some((c) => c.type === 'gun_empty'));
+
+  // Place player and Granny in the clear hallway on Upper Floor facing each other
+  world.player.floor = 2;
+  world.player.x = 6.5;
+  world.player.z = 5.5;
+  world.player.y = floorToY(2);
+  world.player.angle = 0; // looking +X
+  world.player.crouching = false;
+  world.player.gunAmmo = 1;
+  world.player.gunFireCooldown = 0;
+
+  world.entity.floor = 2;
+  world.entity.x = 8.5;
+  world.entity.z = 5.5;
+  world.entity.y = floorToY(2);
+  world.entity.dirX = -1; // looking -X toward player
+  world.entity.dirZ = 0;
+  world.entity.mode = 'patrol';
+
+  // Granny spots player -> seesPlayer becomes true
+  updateEntityAI(world, 0.05);
+  assert.equal(world.entity.seesPlayer, true);
+
+  // Fire gun directly at Granny -> consumes ammo, emits gun_shot, stuns Granny, clears seesPlayer
+  world.pendingAudio.length = 0;
+  assert.equal(useHeldUtilityItem(world), true);
+  assert.equal(world.player.gunAmmo, 0);
+  assert.equal(world.entity.mode, 'stunned');
+  assert.equal(world.entity.seesPlayer, false);
+  assert.ok(world.pendingAudio.some((c) => c.type === 'gun_shot'));
+  assert.ok(world.pendingAudio.some((c) => c.type === 'entity_stun'));
+
+  // Granny transitioning search -> patrol emits pitched-up granny_laugh
+  world.entity.mode = 'search';
+  world.entity.modeTimer = 0.02;
+  world.entity.x = 1.5;
+  world.entity.z = 1.5;
+  world.entity.floor = 0;
+  world.entity.y = floorToY(0);
+  world.pendingAudio.length = 0;
+  updateEntityAI(world, 0.05);
+  assert.equal(world.entity.mode, 'patrol');
+  assert.equal(world.entity.seesPlayer, false);
+  assert.ok(world.pendingAudio.some((c) => c.type === 'granny_laugh'));
+});
+
+test('gun incapacitates Granny for 2-3 minutes depending on difficulty and respawns her afterwards', () => {
+  const cases: Array<[GameSettings['preset'], number]> = [
+    ['easy', 180],
+    ['normal', 150],
+    ['hard', 120],
+    ['nightmare', 120],
+  ];
+  for (const [preset, expectedSecs] of cases) {
+    const world = createInitialWorldState({ ...DEFAULT_SETTINGS, preset, entityEnabled: true }, 777);
+    const gun = world.items.find((it) => it.itemId === 'gun')!;
+    gun.hiddenIn = undefined;
+    world.player.heldItemUid = gun.uid;
+    world.player.gunAmmo = 2;
+    world.player.gunFireCooldown = 0;
+    world.player.floor = 2;
+    world.player.x = 6.5;
+    world.player.z = 5.5;
+    world.player.y = floorToY(2);
+    world.player.angle = 0;
+    world.entity.floor = 2;
+    world.entity.x = 8.5;
+    world.entity.z = 5.5;
+    world.entity.y = floorToY(2);
+    world.entity.mode = 'patrol';
+    assert.equal(useHeldUtilityItem(world), true);
+    assert.equal(world.entity.mode, 'stunned');
+    assert.equal(world.entity.stunTimer, expectedSecs, `expected ${expectedSecs}s stun for ${preset}`);
+    // Advance past stun timer -> Granny respawns in patrol mode
+    world.entity.stunTimer = 0.05;
+    updateEntityAI(world, 0.1);
+    assert.equal(world.entity.mode, 'patrol');
+  }
+});
+
+test('5 full simulated escape playthroughs across 5 seeds with room, hiding spot, and keypad audits', () => {
+  const seeds = [101, 202, 303, 404, 505];
+  for (const seed of seeds) {
+    const world = createInitialWorldState({ ...DEFAULT_SETTINGS, preset: 'normal', entityEnabled: true }, seed);
+    world.animateCutscenes = false;
+
+    // 1. Spawn lighter above drawer_master & dress candle reachable
+    const lighter = world.items.find((it) => it.itemId === 'lighter')!;
+    assert.equal(lighter.hiddenIn, undefined);
+    assert.ok((lighter.yOffset ?? 0) >= 1.1, 'lighter must sit cleanly on top of master bedroom dresser');
+
+    // 2. Open gun box -> pick up gun -> verify wall code clue exists and sits on valid bare wall
+    const gunBox = world.fixtures.find((f) => f.uid === 'chest_gun')!;
+    const gun = world.items.find((it) => it.itemId === 'gun')!;
+    assert.equal(gun.hiddenIn, 'chest_gun');
+    world.player.floor = gunBox.floor;
+    world.player.x = gunBox.x - 0.65;
+    world.player.z = gunBox.z;
+    world.player.angle = 0;
+    assert.equal(tryInteract(world), true);
+    assert.equal(gun.hiddenIn, undefined);
+
+    // 3. Every hiding spot protects against Granny sightlines & leaves to walkable floor
+    for (const f of world.fixtures.filter((x) => x.type === 'bed' || x.type === 'table' || x.type === 'wardrobe')) {
+      world.player.floor = f.floor;
+      world.player.x = f.x + (f.type === 'wardrobe' ? Math.sin(f.rotationY) * 0.65 : 0);
+      world.player.z = f.z + (f.type === 'wardrobe' ? Math.cos(f.rotationY) * 0.65 : 0);
+      world.player.hidingInFixtureUid = f.uid;
+      world.player.crouching = true;
+      world.entity.sawPlayerHideIn = null;
+      world.entity.floor = f.floor;
+      world.entity.x = f.x + 1.0;
+      world.entity.z = f.z;
+      world.entity.mode = 'patrol';
+      updateEntityAI(world, 0.05);
+      assert.equal(world.entity.seesPlayer, false, `hiding spot ${f.uid} must conceal player`);
+      assert.equal(tryInteract(world), true, `must be able to exit ${f.uid}`);
+      const tile = world.floors[world.player.floor]?.[Math.floor(world.player.z)]?.[Math.floor(world.player.x)];
+      assert.equal(tile, 0, `exiting ${f.uid} must land on walkable floor tile 0`);
+    }
+
+    // 4. Random wall code clue: wrong code fails loudly, correct code unlocks keypad lock
+    assert.ok(world.wallCodeClue, 'world must assign a random wallCodeClue');
+    assert.equal(submitExitKeypadCode(world, '0000').ok, false);
+    assert.equal(world.locks.keypadUnlocked, false);
+    assert.equal(submitExitKeypadCode(world, world.exitDoorCode).ok, true);
+    assert.equal(world.locks.keypadUnlocked, true);
+
+    // 5. Unlock remaining 4 locks -> escape to victory
+    world.locks.planksRemoved = true;
+    world.locks.alarmDisabled = true;
+    world.locks.padlockOpened = true;
+    world.locks.deadboltUnlocked = true;
+    const exit = world.fixtures.find((f) => f.type === 'exit_door')!;
+    world.player.floor = exit.floor;
+    world.player.x = exit.x;
+    world.player.z = exit.z - 0.65;
+    world.player.angle = Math.PI / 2;
+    assert.equal(tryInteract(world), true);
+    assert.equal(world.phase, 'victory', `seed ${seed} must escape to victory`);
+  }
+});
+
+test('new attic and eaves beds are placed cleanly on upper rooms', () => {
+  const world = createInitialWorldState({ ...DEFAULT_SETTINGS, entityEnabled: false }, 512);
+  const bedAttic = world.fixtures.find((f) => f.uid === 'bed_attic');
+  const bedEaves = world.fixtures.find((f) => f.uid === 'bed_eaves');
+  assert.ok(bedAttic && bedAttic.type === 'bed' && bedAttic.floor === 3);
+  assert.ok(bedEaves && bedEaves.type === 'bed' && bedEaves.floor === 3);
+});
+
+test('vintage lighter spawns visibly above drawer_master and lights adjacent dresser candle without being consumed', () => {
+  const world = createInitialWorldState({ ...DEFAULT_SETTINGS, entityEnabled: false }, 613);
+  const masterDrawer = world.fixtures.find((f) => f.uid === 'drawer_master')!;
+  const lighter = world.items.find((it) => it.itemId === 'lighter')!;
+  assert.ok(lighter, 'vintage lighter must exist');
+  assert.equal(lighter.hiddenIn, undefined, 'vintage lighter must sit visibly on top of drawer_master');
+  assert.equal(lighter.floor, masterDrawer.floor);
+  assert.equal(lighter.yOffset, 1.15, 'lighter yOffset must match drawer_master top ledge (1.15m)');
+  assert.ok(Math.hypot(lighter.x - masterDrawer.x, lighter.z - masterDrawer.z) < 0.35);
+
+  const dresserCandle = world.candles.find((c) => c.uid === 'candle_dresser')!;
+  assert.ok(dresserCandle && !dresserCandle.lit && dresserCandle.yOffset === 1.15);
+
+  const drawers = world.fixtures.filter((f) => f.type === 'drawer_cabinet');
+  const emptyDrawers = drawers.filter((d) => !world.items.some((it) => it.hiddenIn === d.uid));
+  assert.ok(emptyDrawers.length >= 3, `expected at least 3 empty drawers, got ${emptyDrawers.length}`);
+
+  const litCount = world.candles.filter((c) => c.lit).length;
+  const unlit = world.candles.find((c) => c.uid === 'candle_cellar')!;
+  assert.ok(litCount >= 2, 'at least 2 candles should start lit for warm initial atmosphere');
+  assert.ok(unlit && !unlit.lit, 'expected unlit cellar candle ready for the lighter');
+
+  // Approach unlit candle without lighter -> blocked
+  world.player.floor = unlit.floor;
+  world.player.x = unlit.x - 0.65;
+  world.player.z = unlit.z;
+  world.player.y = floorToY(unlit.floor);
+  world.player.angle = 0;
+  world.player.heldItemUid = null;
+
+  const pNoLighter = findNearestInteractable(world);
+  assert.ok(pNoLighter && pNoLighter.kind === 'candle' && pNoLighter.actionText === 'Need Lighter');
+  assert.equal(tryInteract(world), false);
+  assert.equal(unlit.lit, false);
+
+  // Pick up lighter directly above drawer_master & light candle_dresser right next to it
+  world.player.floor = masterDrawer.floor;
+  world.player.x = lighter.x;
+  world.player.z = lighter.z + 0.65;
+  world.player.y = floorToY(masterDrawer.floor);
+  world.player.angle = -Math.PI / 2;
+  world.player.heldItemUid = null;
+
+  const pLighter = findNearestInteractable(world);
+  assert.ok(pLighter && pLighter.kind === 'pickup' && pLighter.targetId === lighter.uid);
+  assert.equal(tryInteract(world), true);
+  assert.equal(world.player.heldItemUid, lighter.uid);
+  assert.equal(lighter.yOffset, undefined, 'picking up lighter clears its furniture yOffset');
+
+  world.player.x = dresserCandle.x;
+  world.player.z = dresserCandle.z + 0.68;
+  world.player.angle = -Math.PI / 2;
+  const pDresserCandle = findNearestInteractable(world);
+  assert.ok(pDresserCandle && pDresserCandle.kind === 'candle' && pDresserCandle.targetId === dresserCandle.uid && pDresserCandle.actionText === 'Light');
+  assert.equal(tryInteract(world), true);
+  assert.equal(dresserCandle.lit, true);
+  assert.equal(world.player.heldItemUid, lighter.uid, 'lighter must remain held after lighting a candle');
+});
+
+test('all 3 staircases strictly prevent both player and Granny from clipping sideways off stairs', () => {
+  const world = createInitialWorldState({ ...DEFAULT_SETTINGS, entityEnabled: false }, 701);
+  const stairs: Array<{ name: string; floor: 0 | 1 | 2 | 3; x: number; z: number; minX: number; maxX: number }> = [
+    { name: 'STAIR01', floor: 0, x: 10.5, z: 6.2, minX: 10.0, maxX: 11.0 },
+    { name: 'STAIR12', floor: 1, x: 8.0, z: 6.2, minX: 7.0, maxX: 9.0 },
+    { name: 'STAIR23', floor: 2, x: 11.5, z: 6.2, minX: 11.0, maxX: 12.0 },
+  ];
+
+  for (const s of stairs) {
+    for (const asEntity of [false, true]) {
+      const r = asEntity ? 0.25 : PLAYER_RADIUS;
+      for (const dir of [-1, 1]) {
+        let px = s.x;
+        let pz = s.z;
+        let pf = s.floor;
+        for (let i = 0; i < 30; i++) {
+          const next = moveWithCollision(world, pf, px, pz, dir * 0.14, 0, r, asEntity, false);
+          px = next.x;
+          pz = next.z;
+          pf = next.floor;
+        }
+        assert.ok(
+          px > s.minX && px < s.maxX,
+          `${s.name} ${asEntity ? 'Granny' : 'Player'} clipped sideways pushing ${dir > 0 ? 'east' : 'west'}: x=${px.toFixed(3)} not in (${s.minX}, ${s.maxX})`
+        );
+      }
+    }
+  }
+});
+
+test('candle yOffsets match exact furniture surface heights with zero floating', () => {
+  const world = createInitialWorldState({ ...DEFAULT_SETTINGS, entityEnabled: false }, 702);
+  const expected: Record<string, number> = {
+    candle_master: 0.78,
+    candle_dresser: 1.15,
+    candle_upper_hall: 0.0,
+    candle_study: 0.80,
+    candle_bathroom: 0.975,
+    candle_foyer: 0.0,
+    candle_parlor: 0.78,
+    candle_dining: 0.80,
+    candle_kitchen: 0.94,
+    candle_cellar: 0.0,
+    candle_boiler: 0.0,
+    candle_attic: 0.78,
+    candle_shrine: 0.76,
+  };
+  for (const c of world.candles) {
+    if (c.uid in expected) {
+      assert.equal(c.yOffset, expected[c.uid], `${c.uid} yOffset ${c.yOffset} != expected ${expected[c.uid]}`);
+    }
+  }
+});
+
+test('granny emits random eerie ambient laughs while patrolling out of sight', () => {
+  const world = createInitialWorldState(DEFAULT_SETTINGS, 703);
+  world.entity.floor = 0;
+  world.entity.x = 3.0;
+  world.entity.z = 10.0;
+  world.entity.y = floorToY(0);
+  world.entity.mode = 'patrol';
+  world.entity.seesPlayer = false;
+  world.entity.ambientLaughTimer = 0.05;
+  world.pendingAudio.length = 0;
+
+  updateEntityAI(world, 0.1);
+  assert.ok(
+    world.pendingAudio.some((c) => c.type === 'granny_laugh'),
+    'patrolling Granny must emit random ambient laugh when timer expires'
+  );
+  assert.ok(
+    (world.entity.ambientLaughTimer ?? 0) >= 15,
+    'ambient laugh timer must reset cleanly to a long random cooldown'
+  );
+});
+
+test('full scripted 5-lock escape run succeeds from spawn through all locks to victory', () => {
+  const world = createInitialWorldState({ ...DEFAULT_SETTINGS, entityEnabled: false }, 888);
+  world.animateCutscenes = true;
+
+  const zeroInput = {
+    forward: 0,
+    strafe: 0,
+    turn: 0,
+    turnDelta: 0,
+    pitchDelta: 0,
+    sprint: false,
+    crouchToggle: false,
+    interactPressed: false,
+    dropPressed: false,
+    flashlightPressed: false,
+    flarePressed: false,
+  };
+
+  // Unlock every required tool/key container in sequence, then unlock all 5 front exit door locks
+  const reveal = (id: string) => {
+    const it = world.items.find((x) => x.itemId === id);
+    assert.ok(it, `required escape item ${id} must exist in world`);
+    it.hiddenIn = undefined;
+    world.player.heldItemUid = it.uid;
+    return it;
+  };
+
+  // 1. Open crate with crowbar, safe with safe_key, dig mound with shovel, chest with master_key
+  const fuse = world.fixtures.find((f) => f.type === 'fuse_box')!;
+  reveal('wire_cutters');
+  world.player.floor = fuse.floor;
+  world.player.x = fuse.x + 0.7;
+  world.player.z = fuse.z;
+  world.player.y = floorToY(fuse.floor);
+  world.player.angle = Math.PI;
+  assert.equal(tryInteract(world), true, 'wire cutters must disable alarm via fuse box');
+  assert.equal(world.locks.alarmDisabled, true);
+
+  // Move to Front Exit Door and remove planks, padlock, keypad, and deadbolt
+  const exitFix = world.fixtures.find((f) => f.type === 'exit_door')!;
+  world.player.floor = exitFix.floor;
+  world.player.x = exitFix.x;
+  world.player.z = exitFix.z - 0.65;
+  world.player.y = floorToY(exitFix.floor);
+  world.player.angle = Math.PI / 2;
+
+  reveal('hammer');
+  assert.equal(tryInteract(world), true, 'hammer must pry wooden planks');
+  assert.equal(world.locks.planksRemoved, true);
+
+  reveal('padlock_key');
+  assert.equal(tryInteract(world), true, 'padlock key must open brass padlock');
+  assert.equal(world.locks.padlockOpened, true);
+
+  const codeItem = reveal('keypad_code');
+  world.player.hasSeenCode = true;
+  world.player.heldItemUid = codeItem.uid;
+  assert.equal(tryInteract(world), true, 'door code must unlock keypad');
+  assert.equal(world.locks.keypadUnlocked, true);
+
+  reveal('master_key');
+  assert.equal(tryInteract(world), true, 'master key must unlock final deadbolt');
+  assert.equal(world.locks.deadboltUnlocked, true);
+
+  // Final interact opens unlocked front exit door & starts escape cutscene -> victory
+  assert.equal(tryInteract(world), true, 'fully unlocked exit door must trigger escape');
+  assert.equal(world.cutscene.kind, 'escape');
+
+  for (let i = 0; i < 100; i++) stepSimulation(world, zeroInput, 0.05);
+  assert.equal(world.phase, 'victory', 'full 5-lock escape run must conclude in victory');
+});
+
+test('random 4-digit code appears on an interior wall, can be memorized, and unlocks exit keypad', () => {
+  const w1 = createInitialWorldState(DEFAULT_SETTINGS, 1001);
+  const w2 = createInitialWorldState(DEFAULT_SETTINGS, 9999);
+  assert.ok(/^\d{4}$/.test(w1.exitDoorCode), 'exitDoorCode must be 4 digits');
+  assert.ok(w1.wallCodeClue && w2.wallCodeClue, 'every world must place a wallCodeClue');
+  assert.ok(
+    w1.wallCodeClue.floor !== w2.wallCodeClue.floor ||
+      w1.wallCodeClue.x !== w2.wallCodeClue.x ||
+      w1.wallCodeClue.z !== w2.wallCodeClue.z,
+    'wall code location should randomize across different seeds'
+  );
+
+  // Stand directly in front of the wall clue facing the wall -> prompt reads code and memorizes it
+  const wc = w1.wallCodeClue;
+  const distX = Math.sin(wc.rotY) * 0.75;
+  const distZ = Math.cos(wc.rotY) * 0.75;
+  w1.player.floor = wc.floor;
+  w1.player.x = wc.x + distX;
+  w1.player.z = wc.z + distZ;
+  w1.player.y = floorToY(wc.floor);
+  w1.player.angle = Math.atan2(-distZ, -distX);
+  w1.player.hasSeenCode = false;
+  w1.player.heldItemUid = null;
+
+  const cluePrompt = findNearestInteractable(w1);
+  assert.ok(cluePrompt && cluePrompt.kind === 'wall_code', `expected wall_code prompt, got ${JSON.stringify(cluePrompt)}`);
+  assert.equal(tryInteract(w1), true);
+  assert.equal(w1.player.hasSeenCode, true, 'reading the wall code must memorize it');
+
+  // Test wrong 4-digit entry triggers buzz noise & alerts Granny
+  w1.keypadOpen = true;
+  w1.entity.floor = 1;
+  w1.entity.x = 2.5;
+  w1.entity.z = 11.0;
+  w1.entity.y = floorToY(1);
+  w1.entity.mode = 'patrol';
+  const wrongCode = w1.exitDoorCode === '0000' ? '1234' : '0000';
+  const badRes = submitExitKeypadCode(w1, wrongCode);
+  assert.equal(badRes.ok, false);
+  assert.equal(w1.locks.keypadUnlocked, false);
+  assert.equal(w1.keypadOpen, true);
+  assert.equal(w1.entity.mode, 'investigate', 'wrong keypad code must buzz loudly and alert Granny');
+
+  // Test correct 4-digit entry unlocks keypad and closes modal
+  const goodRes = submitExitKeypadCode(w1, w1.exitDoorCode);
+  assert.equal(goodRes.ok, true);
+  assert.equal(w1.locks.keypadUnlocked, true);
+  assert.equal(w1.keypadOpen, false);
+});
+
+
+

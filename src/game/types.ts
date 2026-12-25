@@ -191,7 +191,10 @@ export type ItemId =
   | 'keypad_code'
   | 'glass_bottle'
   | 'ward_flare'
-  | 'battery';
+  | 'battery'
+  | 'gun'
+  | 'ammo'
+  | 'lighter';
 
 export interface ItemMeta {
   id: ItemId;
@@ -303,6 +306,33 @@ export const ITEM_CATALOG: Record<ItemId, ItemMeta> = {
     isKeyEscape: false,
     loudOnUse: false,
   },
+  gun: {
+    id: 'gun',
+    name: 'Antique Revolver',
+    shortRole: 'Load drawer ammo in hand · [R] to shoot',
+    color: '#42474e',
+    accent: '#8a5a36',
+    isKeyEscape: false,
+    loudOnUse: true,
+  },
+  ammo: {
+    id: 'ammo',
+    name: 'Revolver Ammo',
+    shortRole: 'Loads into revolver only while gun is in hand',
+    color: '#b88b3a',
+    accent: '#d8b46a',
+    isKeyEscape: false,
+    loudOnUse: false,
+  },
+  lighter: {
+    id: 'lighter',
+    name: 'Vintage Lighter',
+    shortRole: 'Light candles around the mansion',
+    color: '#b48d46',
+    accent: '#ffb357',
+    isKeyEscape: false,
+    loudOnUse: false,
+  },
 };
 
 export interface WorldItem {
@@ -312,6 +342,8 @@ export interface WorldItem {
   x: number;
   z: number;
   hiddenIn?: string;
+  hiddenSection?: 0 | 1 | 2;
+  yOffset?: number;
   roomId: RoomId;
   bobSeed: number;
 }
@@ -337,6 +369,7 @@ export interface WorldFixture {
   z: number;
   rotationY: number;
   opened: boolean;
+  sectionsOpened?: [boolean, boolean, boolean];
   roomId: RoomId;
 }
 
@@ -388,6 +421,14 @@ export interface LockStatus {
   deadboltUnlocked: boolean;
 }
 
+export interface WallCodeClue {
+  floor: FloorIndex;
+  x: number;
+  z: number;
+  rotY: number;
+  roomId: RoomId;
+}
+
 export type EntityMode =
   | 'disabled'
   | 'patrol'
@@ -425,6 +466,8 @@ export interface EntityState {
   stepCount: number;
   distToPlayer: number;
   alertness: number;
+  seesPlayer: boolean;
+  ambientLaughTimer?: number;
 }
 
 export interface PlayerState {
@@ -439,6 +482,9 @@ export interface PlayerState {
   battery: number;
   stamina: number;
   heldItemUid: string | null;
+  gunAmmo: number;
+  gunFireCooldown: number;
+  gunRecoil: number;
   hidingInFixtureUid: string | null;
   bobPhase: number;
   stepDistance: number;
@@ -462,6 +508,16 @@ export interface BearTrap {
   armed: boolean;
   label: string;
   cooldown: number;
+}
+
+export interface CandleState {
+  uid: string;
+  floor: FloorIndex;
+  x: number;
+  z: number;
+  yOffset: number;
+  lit: boolean;
+  label: string;
 }
 
 export interface RunStats {
@@ -490,7 +546,7 @@ export interface InputState {
 }
 
 export interface InteractionPrompt {
-  kind: 'pickup' | 'fixture' | 'door' | 'exit' | 'hide' | 'unhide' | 'trap';
+  kind: 'pickup' | 'fixture' | 'door' | 'exit' | 'hide' | 'unhide' | 'trap' | 'candle' | 'wall_code';
   label: string;
   sublabel: string;
   actionText: string;
@@ -536,6 +592,9 @@ export type AudioCueType =
   | 'bear_trap_snap'
   | 'bear_trap_open'
   | 'granny_heard'
+  | 'gun_shot'
+  | 'gun_reload'
+  | 'gun_empty'
   | 'escape_win';
 
 export interface AudioCue {
@@ -570,6 +629,7 @@ export interface WorldState {
   doors: Record<string, DoorState>;
   noiseTraps: NoiseTrap[];
   bearTraps: BearTrap[];
+  candles: CandleState[];
   sconces: WallSconce[];
   creakTiles: Set<string>;
   fixtures: WorldFixture[];
@@ -585,6 +645,8 @@ export interface WorldState {
   caughtTimer: number;
   pendingAudio: AudioCue[];
   exitDoorCode: string;
+  wallCodeClue: WallCodeClue;
+  keypadOpen: boolean;
   totalTicks: number;
   cutscene: CutsceneState;
   animateCutscenes: boolean;
@@ -606,6 +668,7 @@ export interface HudSnapshot {
   hiding: boolean;
   hidingLabel: string;
   heldItem: ItemMeta | null;
+  gunAmmo: number;
   hasSeenCode: boolean;
   exitDoorCode: string;
   locks: LockStatus;
@@ -613,6 +676,7 @@ export interface HudSnapshot {
   entityMode: EntityMode;
   entityDist: number;
   entityAlertness: number;
+  entitySeesPlayer: boolean;
   prompt: InteractionPrompt | null;
   statusMessage: string;
   elapsedSeconds: number;
@@ -625,6 +689,7 @@ export interface HudSnapshot {
   eyelidClose: number;
   hitFlash: number;
   trapped: boolean;
+  keypadOpen: boolean;
 }
 
 export function countUnlockedLocks(locks: LockStatus): number {

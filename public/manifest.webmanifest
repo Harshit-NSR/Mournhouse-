@@ -1,0 +1,13 @@
+{
+  "background_color": "#ffffff",
+  "dir": "ltr",
+  "display": "standalone",
+  "name": "Mournhouse",
+  "orientation": "landscape",
+  "scope": "/",
+  "short_name": "Mournhouse",
+  "start_url": "/",
+  "theme_color": "#ffffff",
+  "id": "Horror",
+  "description": "Mournhouse is a horror game"
+}

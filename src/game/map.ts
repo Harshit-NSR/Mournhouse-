@@ -1,5 +1,6 @@
 import {
   BearTrap,
+  CandleState,
   DoorState,
   FloorIndex,
   GridNode,
@@ -7,49 +8,35 @@ import {
   RoomDef,
   RoomId,
   TileType,
+  WallCodeClue,
   WallSconce,
   WorldFixture,
 } from './types';
 
 export type DecorPropKind =
-  | 'dining_table'
   | 'grandfather_clock'
   | 'tub'
   | 'chandelier'
-  | 'piano'
   | 'fireplace'
-  | 'crib'
   | 'stove'
   | 'water_tank'
   | 'shrine'
   | 'portrait'
-  | 'nightstand'
-  | 'chair'
   | 'rug'
   | 'runner_rug'
-  | 'bookshelf_prop'
-  | 'dresser'
-  | 'side_table'
-  | 'barrels'
+  | 'bookshelf_glb'
   | 'kitchen_counter'
-  | 'crate_stack'
   | 'sink_mirror'
-  | 'floor_lamp'
-  | 'coat_rack'
-  | 'wall_shelf'
-  | 'clutter_pile'
-  | 'armchair'
-  | 'vintage_fridge'
   | 'toilet'
-  | 'cardboard_boxes'
   | 'curtain_drapes'
-  | 'potted_plant'
-  | 'coffee_table'
-  | 'standing_mirror'
-  | 'wall_clock'
-  | 'trash_can'
-  | 'rack_shelf'
-  | 'steamer_trunk';
+  | 'book_set'
+  | 'wooden_stool'
+  | 'wheelchair'
+  | 'sofa'
+  | 'wooden_table'
+  | 'sledgehammer_prop'
+  | 'spare_torch'
+  | 'old_door_leaning';
 
 export interface DecorPropPlacement {
   kind: DecorPropKind;
@@ -456,6 +443,7 @@ export function createInitialFixtures(): WorldFixture[] {
     // Basement (0) interactables & hiding spots
     { uid: 'fuse_parlor', type: 'fuse_box', label: 'Alarm Fuse Box', floor: 0, x: 1.35, z: 9.5, rotationY: Math.PI / 2, opened: false, roomId: 'boiler' },
     { uid: 'chest_cellar', type: 'chest', label: 'Jammed Chest', floor: 0, x: 4.5, z: 1.35, rotationY: 0, opened: false, roomId: 'cellar' },
+    { uid: 'chest_gun', type: 'chest', label: 'Metal Gun Box', floor: 0, x: 4.35, z: 11.4, rotationY: -Math.PI / 2, opened: false, roomId: 'boiler' },
     { uid: 'wardrobe_basement', type: 'wardrobe', label: 'Cellar Locker', floor: 0, x: 12.48, z: 12.2, rotationY: -Math.PI / 2, opened: false, roomId: 'hall_down' },
     // Ground Floor (1) interactables & hiding spots
     { uid: 'wardrobe_parlor', type: 'wardrobe', label: 'Parlor Wardrobe', floor: 1, x: 1.65, z: 12.48, rotationY: Math.PI, opened: false, roomId: 'parlor' },
@@ -466,26 +454,32 @@ export function createInitialFixtures(): WorldFixture[] {
     { uid: 'wardrobe_kitchen', type: 'wardrobe', label: 'Utility Closet', floor: 1, x: 15.66, z: 4.2, rotationY: -Math.PI / 2, opened: false, roomId: 'kitchen' },
     // Upper Floor (2) interactables & hiding spots across the 3 recognizable rooms
     { uid: 'wardrobe_bedroom', type: 'wardrobe', label: 'Wooden Wardrobe', floor: 2, x: 1.65, z: 12.48, rotationY: Math.PI, opened: false, roomId: 'master' },
-    { uid: 'bed_master', type: 'bed', label: 'Heavy Bed', floor: 2, x: 4.25, z: 12.25, rotationY: 0, opened: false, roomId: 'master' },
+    { uid: 'bed_master', type: 'bed', label: 'Heavy Bed', floor: 2, x: 4.38, z: 12.5, rotationY: 0, opened: false, roomId: 'master' },
     { uid: 'wardrobe_bathroom', type: 'wardrobe', label: 'Medicine Cabinet', floor: 2, x: 2.4, z: 3.68, rotationY: Math.PI, opened: false, roomId: 'bathroom' },
     { uid: 'table_study', type: 'table', label: 'Study Desk', floor: 2, x: 12.2, z: 2.45, rotationY: 0, opened: false, roomId: 'study' },
     { uid: 'safe_study', type: 'safe', label: 'Iron Safe', floor: 2, x: 11.0, z: 3.7, rotationY: Math.PI, opened: false, roomId: 'study' },
     // Top Floor / Attic (3) interactables & hiding spots
     { uid: 'wardrobe_attic', type: 'wardrobe', label: 'Attic Hiding Chest', floor: 3, x: 1.35, z: 1.85, rotationY: Math.PI / 2, opened: false, roomId: 'attic_storage' },
+    { uid: 'bed_attic', type: 'bed', label: 'Attic Bed', floor: 3, x: 4.35, z: 4.2, rotationY: 0, opened: false, roomId: 'attic_storage' },
     { uid: 'table_attic', type: 'table', label: 'Work Bench', floor: 3, x: 8.0, z: 10.8, rotationY: 0, opened: false, roomId: 'attic_beams' },
     { uid: 'crate_attic', type: 'crate', label: 'Nailed Crate', floor: 3, x: 15.5, z: 2.5, rotationY: -Math.PI / 2, opened: false, roomId: 'shrine' },
     { uid: 'wardrobe_eaves', type: 'wardrobe', label: 'Eaves Trunk', floor: 3, x: 1.35, z: 11.4, rotationY: Math.PI / 2, opened: false, roomId: 'eaves' },
-    // Interactive tool drawers across all 4 floors (items hidden inside until slid open)
-    { uid: 'drawer_master', type: 'drawer_cabinet', label: 'Bedroom Drawers', floor: 2, x: 2.85, z: 6.32, rotationY: 0, opened: false, roomId: 'master' },
-    { uid: 'drawer_bathroom', type: 'drawer_cabinet', label: 'Bathroom Drawers', floor: 2, x: 4.4, z: 3.66, rotationY: Math.PI, opened: false, roomId: 'bathroom' },
-    { uid: 'drawer_study', type: 'drawer_cabinet', label: 'Study Drawers', floor: 2, x: 14.2, z: 1.32, rotationY: 0, opened: false, roomId: 'study' },
-    { uid: 'drawer_archive', type: 'drawer_cabinet', label: 'Secret Vault Drawers', floor: 2, x: 15.65, z: 5.85, rotationY: -Math.PI / 2, opened: false, roomId: 'archive' },
-    { uid: 'drawer_parlor', type: 'drawer_cabinet', label: 'Parlor Drawers', floor: 1, x: 3.65, z: 6.32, rotationY: 0, opened: false, roomId: 'parlor' },
-    { uid: 'drawer_dining', type: 'drawer_cabinet', label: 'Dining Sideboard Drawers', floor: 1, x: 3.4, z: 1.32, rotationY: 0, opened: false, roomId: 'dining' },
-    { uid: 'drawer_clock', type: 'drawer_cabinet', label: 'Lounge Drawers', floor: 1, x: 10.65, z: 2.0, rotationY: -Math.PI / 2, opened: false, roomId: 'clock_hall' },
-    { uid: 'drawer_boiler', type: 'drawer_cabinet', label: 'Boiler Tool Drawers', floor: 0, x: 3.2, z: 12.68, rotationY: Math.PI, opened: false, roomId: 'boiler' },
-    { uid: 'drawer_cellar', type: 'drawer_cabinet', label: 'Cellar Vault Drawers', floor: 0, x: 8.68, z: 3.4, rotationY: -Math.PI / 2, opened: false, roomId: 'cellar' },
-    { uid: 'drawer_eaves', type: 'drawer_cabinet', label: 'Attic Trunk Drawers', floor: 3, x: 3.2, z: 12.68, rotationY: Math.PI, opened: false, roomId: 'eaves' },
+    { uid: 'bed_eaves', type: 'bed', label: 'Eaves Bed', floor: 3, x: 4.35, z: 11.2, rotationY: 0, opened: false, roomId: 'eaves' },
+    // Interactive 3-section tool drawers across all 4 floors (sections 1/2/3 openable anytime; many sections empty!)
+    { uid: 'drawer_master', type: 'drawer_cabinet', label: 'Bedroom Drawers', floor: 2, x: 2.85, z: 6.32, rotationY: 0, opened: false, sectionsOpened: [false, false, false], roomId: 'master' },
+    { uid: 'drawer_bathroom', type: 'drawer_cabinet', label: 'Bathroom Drawers', floor: 2, x: 4.4, z: 3.66, rotationY: Math.PI, opened: false, sectionsOpened: [false, false, false], roomId: 'bathroom' },
+    { uid: 'drawer_study', type: 'drawer_cabinet', label: 'Study Drawers', floor: 2, x: 14.2, z: 1.32, rotationY: 0, opened: false, sectionsOpened: [false, false, false], roomId: 'study' },
+    { uid: 'drawer_archive', type: 'drawer_cabinet', label: 'Secret Vault Drawers', floor: 2, x: 15.65, z: 5.85, rotationY: -Math.PI / 2, opened: false, sectionsOpened: [false, false, false], roomId: 'archive' },
+    { uid: 'drawer_upper_hall', type: 'drawer_cabinet', label: 'Upper Hall Drawers', floor: 2, x: 11.0, z: 12.66, rotationY: Math.PI, opened: false, sectionsOpened: [false, false, false], roomId: 'gallery' },
+    { uid: 'drawer_parlor', type: 'drawer_cabinet', label: 'Parlor Drawers', floor: 1, x: 3.65, z: 6.32, rotationY: 0, opened: false, sectionsOpened: [false, false, false], roomId: 'parlor' },
+    { uid: 'drawer_dining', type: 'drawer_cabinet', label: 'Dining Sideboard Drawers', floor: 1, x: 3.4, z: 1.32, rotationY: 0, opened: false, sectionsOpened: [false, false, false], roomId: 'dining' },
+    { uid: 'drawer_clock', type: 'drawer_cabinet', label: 'Lounge Drawers', floor: 1, x: 10.65, z: 3.55, rotationY: -Math.PI / 2, opened: false, sectionsOpened: [false, false, false], roomId: 'clock_hall' },
+    { uid: 'drawer_foyer', type: 'drawer_cabinet', label: 'Foyer Drawers', floor: 1, x: 11.0, z: 12.66, rotationY: Math.PI, opened: false, sectionsOpened: [false, false, false], roomId: 'foyer' },
+    { uid: 'drawer_boiler', type: 'drawer_cabinet', label: 'Boiler Tool Drawers', floor: 0, x: 3.2, z: 12.66, rotationY: Math.PI, opened: false, sectionsOpened: [false, false, false], roomId: 'boiler' },
+    { uid: 'drawer_cellar', type: 'drawer_cabinet', label: 'Cellar Vault Drawers', floor: 0, x: 8.68, z: 3.4, rotationY: -Math.PI / 2, opened: false, sectionsOpened: [false, false, false], roomId: 'cellar' },
+    { uid: 'drawer_basement_hall', type: 'drawer_cabinet', label: 'Cellar Hall Drawers', floor: 0, x: 10.5, z: 12.66, rotationY: Math.PI, opened: false, sectionsOpened: [false, false, false], roomId: 'hall_down' },
+    { uid: 'drawer_eaves', type: 'drawer_cabinet', label: 'Attic Trunk Drawers', floor: 3, x: 3.2, z: 12.66, rotationY: Math.PI, opened: false, sectionsOpened: [false, false, false], roomId: 'eaves' },
+    { uid: 'drawer_attic_storage', type: 'drawer_cabinet', label: 'Storage Drawers', floor: 3, x: 1.34, z: 3.65, rotationY: Math.PI / 2, opened: false, sectionsOpened: [false, false, false], roomId: 'attic_storage' },
     // Backyard Courtyard shovel dig spot (unearths Padlock Key)
     { uid: 'dig_courtyard', type: 'dig_spot', label: 'Marked Dirt Mound', floor: 1, x: 15.0, z: 10.6, rotationY: 0, opened: false, roomId: 'courtyard' },
   ];
@@ -542,35 +536,19 @@ export function getRoomName(roomId: RoomId, rooms: RoomDef[] = MANSION_ROOMS): s
 // IMPORTANT: Keep prop sizes and real-world proportions untouched!
 export const DECOR_SOLID_HALF_EXTENTS: Partial<Record<DecorPropKind, [number, number]>> = {
   grandfather_clock: [0.14, 0.12],
-  piano: [0.32, 0.16],
   fireplace: [0.38, 0.18],
-  chair: [0.12, 0.12],
-  nightstand: [0.15, 0.12],
   stove: [0.26, 0.18],
-  crib: [0.31, 0.2],
   tub: [0.39, 0.21],
   sink_mirror: [0.17, 0.13],
   water_tank: [0.32, 0.32],
   shrine: [0.24, 0.15],
-  dresser: [0.26, 0.13],
-  floor_lamp: [0.09, 0.09],
-  side_table: [0.2, 0.11],
-  clutter_pile: [0.22, 0.17],
-  coat_rack: [0.12, 0.12],
-  bookshelf_prop: [0.3, 0.1],
+  bookshelf_glb: [0.28, 0.13],
   kitchen_counter: [0.42, 0.16],
-  crate_stack: [0.24, 0.2],
-  barrels: [0.24, 0.22],
-  armchair: [0.18, 0.18],
-  vintage_fridge: [0.18, 0.15],
   toilet: [0.12, 0.16],
-  cardboard_boxes: [0.2, 0.18],
-  potted_plant: [0.12, 0.12],
-  coffee_table: [0.24, 0.14],
-  standing_mirror: [0.15, 0.1],
-  trash_can: [0.1, 0.1],
-  rack_shelf: [0.28, 0.11],
-  steamer_trunk: [0.21, 0.12],
+  wooden_stool: [0.09, 0.09],
+  wheelchair: [0.16, 0.18],
+  sofa: [0.36, 0.14],
+  wooden_table: [0.28, 0.15],
 };
 
 function makeDecor(
@@ -586,112 +564,151 @@ function makeDecor(
     : { kind, floor, x, z, rotY };
 }
 
-// Neat wall-flush & corner-aligned interior furnishings at original real-world scale across ALL 4 floors
+// Wall-flush & room-proportioned furnishings using the uploaded 4K models + architectural landmarks across ALL 4 floors
 export const MANSION_DECOR_PROPS: DecorPropPlacement[] = [
   // === FLOOR 0: BASEMENT (Cellar Vault, Boiler & Fuse Room, Basement Hall) ===
-  makeDecor('crate_stack', 0, 1.55, 1.45, 0.18),
-  makeDecor('barrels', 0, 7.6, 1.45, 0.2),
-  makeDecor('rack_shelf', 0, 2.8, 1.25, 0),
-  makeDecor('cardboard_boxes', 0, 6.2, 1.45, -0.15),
-  makeDecor('clutter_pile', 0, 1.45, 4.9, 0.25),
-  makeDecor('barrels', 0, 1.55, 7.45, 0),
-  makeDecor('rack_shelf', 0, 3.4, 7.25, 0),
-  makeDecor('cardboard_boxes', 0, 4.4, 11.4, 0.22),
-  makeDecor('trash_can', 0, 1.32, 12.65, 0),
-  makeDecor('crate_stack', 0, 6.5, 12.4, -0.18),
-  makeDecor('barrels', 0, 12.45, 8.55, 0.3),
+  makeDecor('wooden_table', 0, 2.8, 1.8, 0),
+  makeDecor('wooden_stool', 0, 2.8, 2.55, 0.12),
+  makeDecor('sledgehammer_prop', 0, 3.55, 1.32, 0.25),
+  makeDecor('old_door_leaning', 0, 5.4, 5.84, Math.PI),
+  makeDecor('sofa', 0, 3.85, 5.52, Math.PI),
+  makeDecor('bookshelf_glb', 0, 6.2, 1.25, 0),
+  makeDecor('wooden_stool', 0, 2.35, 8.3, 0.4),
+  makeDecor('wooden_table', 0, 1.48, 11.65, Math.PI / 2),
+  makeDecor('spare_torch', 0, 1.48, 11.6, 0.65),
+  makeDecor('sledgehammer_prop', 0, 4.66, 7.75, -Math.PI / 2),
+  makeDecor('wooden_stool', 0, 6.2, 12.25, -0.25),
+  makeDecor('sofa', 0, 8.4, 12.52, Math.PI),
+  makeDecor('wheelchair', 0, 12.35, 10.45, -Math.PI * 0.58),
 
   // === FLOOR 1: GROUND FLOOR (Main Hall, Parlor, Dining, Clock Lounge, Kitchen, Pantry) ===
   // Main Hall / Foyer
   makeDecor('grandfather_clock', 1, 6.28, 9.1, Math.PI / 2),
   makeDecor('runner_rug', 1, 8.0, 10.6, 0),
   makeDecor('chandelier', 1, 8.0, 9.2, 0),
-  makeDecor('coat_rack', 1, 9.5, 12.55, 0),
-  makeDecor('potted_plant', 1, 12.55, 12.55, 0),
-  makeDecor('side_table', 1, 6.28, 11.1, Math.PI / 2),
-  makeDecor('wall_shelf', 1, 12.82, 11.4, -Math.PI / 2),
+  makeDecor('sofa', 1, 9.65, 12.52, Math.PI),
+  makeDecor('sofa', 1, 12.5, 8.85, -Math.PI / 2),
+  makeDecor('wooden_stool', 1, 6.42, 10.95, 0.2),
   makeDecor('portrait', 1, 6.06, 10.0, Math.PI / 2),
   makeDecor('portrait', 1, 12.94, 8.9, -Math.PI / 2),
-  makeDecor('wall_clock', 1, 12.92, 12.0, -Math.PI / 2),
   // Parlor Lounge
   makeDecor('rug', 1, 2.8, 9.4, Math.PI / 2),
+  makeDecor('chandelier', 1, 2.8, 9.2, 0),
   makeDecor('fireplace', 1, 1.32, 9.2, Math.PI / 2),
-  makeDecor('piano', 1, 1.32, 7.2, Math.PI / 2),
-  makeDecor('coffee_table', 1, 2.8, 9.2, 0),
-  makeDecor('armchair', 1, 3.8, 9.2, -Math.PI / 2),
-  makeDecor('floor_lamp', 1, 1.32, 10.8, 0),
+  makeDecor('wooden_table', 1, 2.8, 9.2, 0),
+  makeDecor('book_set', 1, 2.72, 9.14, 0.2),
+  makeDecor('sofa', 1, 4.46, 7.9, -Math.PI / 2),
   makeDecor('curtain_drapes', 1, 1.06, 8.2, Math.PI / 2),
   makeDecor('portrait', 1, 4.92, 7.8, -Math.PI / 2),
   // Dining Room
   makeDecor('rug', 1, 2.8, 2.8, 0),
-  makeDecor('chair', 1, 2.55, 2.38, 0),
-  makeDecor('chair', 1, 3.05, 2.38, 0),
-  makeDecor('chair', 1, 2.55, 3.22, Math.PI),
-  makeDecor('chair', 1, 3.05, 3.22, Math.PI),
-  makeDecor('wall_clock', 1, 1.06, 1.6, Math.PI / 2),
+  makeDecor('chandelier', 1, 2.8, 2.8, 0),
+  makeDecor('wooden_stool', 1, 2.25, 2.28, 0.2),
+  makeDecor('wooden_stool', 1, 3.35, 2.28, -0.2),
+  makeDecor('wooden_stool', 1, 2.25, 3.32, 0.3),
+  makeDecor('wooden_stool', 1, 3.35, 3.32, -0.1),
   makeDecor('curtain_drapes', 1, 2.2, 1.06, 0),
-  makeDecor('potted_plant', 1, 4.65, 4.55, 0),
   // Clock Lounge
-  makeDecor('grandfather_clock', 1, 6.28, 2.2, Math.PI / 2),
-  makeDecor('bookshelf_prop', 1, 8.2, 1.25, 0),
-  makeDecor('armchair', 1, 9.5, 2.4, -Math.PI * 0.75),
+  makeDecor('grandfather_clock', 1, 6.28, 3.28, Math.PI / 2),
+  makeDecor('bookshelf_glb', 1, 8.2, 1.25, 0),
+  makeDecor('sofa', 1, 9.5, 1.32, 0),
+  makeDecor('wooden_table', 1, 9.5, 2.2, 0),
+  makeDecor('book_set', 1, 9.48, 2.2, -0.22),
   makeDecor('portrait', 1, 6.06, 1.5, Math.PI / 2),
-  // Kitchen & Pantry
+  // Kitchen
   makeDecor('stove', 1, 13.8, 1.35, 0),
-  makeDecor('vintage_fridge', 1, 12.45, 1.35, 0),
   makeDecor('kitchen_counter', 1, 15.68, 2.6, -Math.PI / 2),
-  makeDecor('rack_shelf', 1, 15.1, 1.25, 0),
-  makeDecor('trash_can', 1, 12.35, 4.6, 0),
-  makeDecor('crate_stack', 1, 15.5, 7.45, 0.12),
-  makeDecor('barrels', 1, 13.45, 7.45, 0.25),
+  makeDecor('wooden_stool', 1, 14.55, 4.25, -0.35),
+  makeDecor('wooden_stool', 1, 12.45, 3.25, 0.3),
 
-  // === FLOOR 2: UPPER FLOOR (Upper Hall + 3 Unmistakable Rooms: Master Bedroom, Bathroom, Study) ===
-  // Master Bedroom (player spawns here — clean corner bed & wall-flush furnishings)
+  // === FLOOR 2: UPPER FLOOR (Upper Hall, Master Bedroom, Bathroom, Study & Library) ===
+  // Master Bedroom (player spawns here — clean corner bed & crouchway completely clear)
   makeDecor('rug', 2, 3.0, 9.5, 0),
-  makeDecor('nightstand', 2, 4.72, 11.4, -Math.PI / 2),
-  makeDecor('standing_mirror', 2, 1.24, 7.4, Math.PI / 2),
-  makeDecor('armchair', 2, 1.42, 8.4, Math.PI * 0.42),
-  makeDecor('floor_lamp', 2, 1.32, 6.35, 0),
-  makeDecor('wall_shelf', 2, 4.86, 8.2, -Math.PI / 2),
+  makeDecor('chandelier', 2, 2.8, 9.4, 0),
+  makeDecor('wooden_table', 2, 1.36, 7.6, Math.PI / 2),
+  makeDecor('book_set', 2, 1.36, 7.55, 0.25),
+  makeDecor('sofa', 2, 4.46, 7.65, -Math.PI / 2),
+  makeDecor('wooden_stool', 2, 1.35, 10.1, 0.4),
   makeDecor('curtain_drapes', 2, 1.06, 10.6, Math.PI / 2),
   makeDecor('curtain_drapes', 2, 3.2, 12.92, Math.PI),
   makeDecor('portrait', 2, 4.92, 7.6, -Math.PI / 2),
   makeDecor('portrait', 2, 4.92, 10.6, -Math.PI / 2),
-  makeDecor('trash_can', 2, 4.6, 6.35, 0),
-  // Bathroom (checkered tile floor!)
+  // Bathroom
   makeDecor('tub', 2, 2.4, 1.38, 0),
   makeDecor('toilet', 2, 1.36, 3.45, Math.PI / 2),
   makeDecor('sink_mirror', 2, 4.4, 1.25, 0),
-  makeDecor('trash_can', 2, 1.26, 1.36, 0),
   makeDecor('curtain_drapes', 2, 3.4, 1.06, 0),
-  // Study & Library (crisp 4K bookshelf walls!)
+  // Study & Library
   makeDecor('rug', 2, 12.2, 2.4, 0),
-  makeDecor('chair', 2, 12.2, 2.85, Math.PI),
-  makeDecor('bookshelf_prop', 2, 12.0, 1.22, 0),
-  makeDecor('bookshelf_prop', 2, 15.72, 2.3, -Math.PI / 2),
-  makeDecor('floor_lamp', 2, 10.35, 1.35, 0),
-  makeDecor('armchair', 2, 15.2, 3.4, -Math.PI * 0.72),
+  makeDecor('book_set', 2, 12.16, 2.52, 0.14),
+  makeDecor('wooden_stool', 2, 12.2, 3.02, 0),
+  makeDecor('bookshelf_glb', 2, 12.0, 1.22, 0),
+  makeDecor('bookshelf_glb', 2, 15.72, 2.3, -Math.PI / 2),
+  makeDecor('sofa', 2, 15.42, 3.42, Math.PI),
   makeDecor('portrait', 2, 10.06, 1.5, Math.PI / 2),
+  // Secret Archive Vault
+  makeDecor('bookshelf_glb', 2, 13.38, 5.26, 0),
   // Upper Hall accents
   makeDecor('runner_rug', 2, 8.0, 2.8, Math.PI / 2),
-  makeDecor('potted_plant', 2, 12.55, 12.55, 0),
+  makeDecor('sofa', 2, 7.35, 12.52, Math.PI),
+  makeDecor('sofa', 2, 9.2, 12.52, Math.PI),
+  makeDecor('wooden_table', 2, 12.48, 11.4, -Math.PI / 2),
+  makeDecor('wheelchair', 2, 12.4, 9.8, -Math.PI * 0.55),
   makeDecor('portrait', 2, 6.06, 11.4, Math.PI / 2),
-  makeDecor('wall_clock', 2, 9.5, 12.92, Math.PI),
-  // Secret Study Vault
-  makeDecor('rack_shelf', 2, 13.35, 5.8, Math.PI / 2),
-  makeDecor('cardboard_boxes', 2, 13.5, 6.55, 0.2),
 
-  // === FLOOR 3: TOP FLOOR / ATTIC (Attic Storage, Eaves Loft, Breached Roof, Shrine, Water Tank) ===
-  makeDecor('crate_stack', 3, 3.6, 1.5, 0.15),
-  makeDecor('rack_shelf', 3, 2.6, 1.25, 0),
-  makeDecor('cardboard_boxes', 3, 4.2, 4.5, -0.22),
-  makeDecor('barrels', 3, 1.55, 8.2, 0.3),
-  makeDecor('clutter_pile', 3, 4.35, 12.4, -0.35),
+  // === FLOOR 3: TOP FLOOR / ATTIC (Attic Storage, Eaves Loft, Shrine, Water Tank) ===
+  makeDecor('wooden_table', 3, 3.0, 1.35, 0),
+  makeDecor('sofa', 3, 1.48, 5.2, Math.PI / 2),
+  makeDecor('sledgehammer_prop', 3, 4.66, 2.95, -Math.PI / 2),
+  makeDecor('wooden_stool', 3, 1.45, 8.2, 0.3),
+  makeDecor('old_door_leaning', 3, 4.74, 7.65, -Math.PI / 2),
   makeDecor('shrine', 3, 14.2, 1.35, 0),
   makeDecor('water_tank', 3, 12.2, 12.1, 0),
+  makeDecor('old_door_leaning', 3, 10.6, 12.78, Math.PI),
   makeDecor('rug', 3, 8.0, 10.8, 0),
-  makeDecor('armchair', 3, 6.4, 11.4, Math.PI * 0.35),
-  makeDecor('steamer_trunk', 3, 8.5, 1.4, 0),
-  makeDecor('crate_stack', 3, 10.2, 1.5, -0.18),
-  makeDecor('wall_shelf', 3, 8.0, 12.86, Math.PI),
+  makeDecor('spare_torch', 3, 8.22, 10.8, 0.8),
+  makeDecor('wooden_stool', 3, 8.75, 10.95, 0.2),
+  makeDecor('sofa', 3, 6.45, 11.6, Math.PI / 2),
+  makeDecor('sofa', 3, 9.6, 12.52, Math.PI),
+  makeDecor('wheelchair', 3, 6.48, 3.85, Math.PI * 0.25),
+  makeDecor('bookshelf_glb', 3, 8.2, 1.25, 0),
 ];
+
+export function createInitialCandles(): CandleState[] {
+  return [
+    // Floor 2 — Upper Floor (Master Bedroom candle lit at spawn + unlit dresser candle beside the Vintage Lighter!)
+    { uid: 'candle_master', floor: 2, x: 1.4, z: 7.72, yOffset: 0.78, lit: true, label: 'Bedroom Candle' },
+    { uid: 'candle_dresser', floor: 2, x: 2.62, z: 6.32, yOffset: 1.15, lit: false, label: 'Dresser Candle' },
+    { uid: 'candle_upper_hall', floor: 2, x: 9.2, z: 12.15, yOffset: 0.0, lit: true, label: 'Hallway Pillar Candle' },
+    { uid: 'candle_study', floor: 2, x: 12.22, z: 2.38, yOffset: 0.80, lit: false, label: 'Study Desk Candle' },
+    { uid: 'candle_bathroom', floor: 2, x: 4.35, z: 1.38, yOffset: 0.975, lit: false, label: 'Washroom Candle' },
+    // Floor 1 — Ground Floor (Foyer/Hall starts lit so atrium feels readable from stairs)
+    { uid: 'candle_foyer', floor: 1, x: 9.65, z: 12.15, yOffset: 0.0, lit: true, label: 'Foyer Pillar Candle' },
+    { uid: 'candle_parlor', floor: 1, x: 2.86, z: 9.22, yOffset: 0.78, lit: false, label: 'Parlor Table Candle' },
+    { uid: 'candle_dining', floor: 1, x: 2.8, z: 2.8, yOffset: 0.80, lit: false, label: 'Dining Table Candle' },
+    { uid: 'candle_kitchen', floor: 1, x: 15.5, z: 2.58, yOffset: 0.94, lit: false, label: 'Kitchen Counter Candle' },
+    // Floor 0 — Basement
+    { uid: 'candle_cellar', floor: 0, x: 4.4, z: 3.1, yOffset: 0.0, lit: false, label: 'Cellar Candle' },
+    { uid: 'candle_boiler', floor: 0, x: 2.8, z: 9.6, yOffset: 0.0, lit: false, label: 'Boiler Room Candle' },
+    // Floor 3 — Attic
+    { uid: 'candle_attic', floor: 3, x: 3.0, z: 1.42, yOffset: 0.78, lit: false, label: 'Attic Table Candle' },
+    { uid: 'candle_shrine', floor: 3, x: 14.2, z: 1.55, yOffset: 0.76, lit: false, label: 'Shrine Candle' },
+  ];
+}
+
+// Verified bare interior wall faces across all 4 floors (zero overlapping furniture or sconces)
+export const WALL_CODE_CLUE_SPOTS: ReadonlyArray<WallCodeClue> = [
+  { floor: 0, x: 1.02, z: 1.5, rotY: Math.PI / 2, roomId: 'cellar' },
+  { floor: 0, x: 7.5, z: 1.02, rotY: 0, roomId: 'cellar' },
+  { floor: 0, x: 6.02, z: 10.5, rotY: Math.PI / 2, roomId: 'hall_down' },
+  { floor: 1, x: 1.02, z: 1.5, rotY: Math.PI / 2, roomId: 'dining' },
+  { floor: 1, x: 10.98, z: 1.5, rotY: -Math.PI / 2, roomId: 'clock_hall' },
+  { floor: 1, x: 12.02, z: 1.5, rotY: Math.PI / 2, roomId: 'kitchen' },
+  { floor: 2, x: 1.02, z: 1.5, rotY: Math.PI / 2, roomId: 'bathroom' },
+  { floor: 2, x: 5.98, z: 1.5, rotY: -Math.PI / 2, roomId: 'bathroom' },
+  { floor: 2, x: 5.98, z: 3.5, rotY: -Math.PI / 2, roomId: 'bathroom' },
+  { floor: 3, x: 4.98, z: 1.5, rotY: -Math.PI / 2, roomId: 'attic_storage' },
+  { floor: 3, x: 4.5, z: 1.02, rotY: 0, roomId: 'attic_storage' },
+  { floor: 3, x: 6.02, z: 1.5, rotY: Math.PI / 2, roomId: 'attic_beams' },
+];
+

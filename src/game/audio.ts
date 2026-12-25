@@ -1,6 +1,18 @@
 import { AudioCue, EntityMode } from './types';
 
-// Procedural atmospheric Web Audio synthesizer — adaptive exploration/chase horror score + rich spatial SFX.
+const AUDIO_ASSET_URLS = {
+  bgmParanormal: '/assets/aistudio/universfield-cinematic-paranormal-horror-498207_4644c4cb.mp3',
+  chaseIntro: '/assets/aistudio/arctsound-horror-intro-615556_7d1c84f3.mp3',
+  monsterLaugh: '/assets/aistudio/freesound_community-monster-laugh-103278_727ef309.mp3',
+  walk: '/assets/aistudio/u_3x9ga8wevj-walking-sound-effect-272246_01df77cc.mp3',
+  creak: '/assets/aistudio/dragon-studio-floorboard-creak-02-499644_0abc1bb0.mp3',
+  gunShot: '/assets/aistudio/u_62htdrvg4y-gun-shot-359196_70c1038b.mp3',
+  gunReload: '/assets/aistudio/dragon-studio-gun-reload-2-511308_c1acdf30.mp3',
+} as const;
+
+type AudioAssetKey = keyof typeof AUDIO_ASSET_URLS;
+
+// Adaptive horror audio engine combining decoded custom MP3 tracks/SFX with spatial Web Audio synthesis.
 export class HorrorAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -10,6 +22,14 @@ export class HorrorAudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private droneOsc1: OscillatorNode | null = null;
   private droneOsc2: OscillatorNode | null = null;
+  private windSource: AudioBufferSourceNode | null = null;
+  private sfxBuffers: Partial<Record<AudioAssetKey, AudioBuffer>> = {};
+  private bgmParanormalSource: AudioBufferSourceNode | null = null;
+  private chaseIntroSource: AudioBufferSourceNode | null = null;
+  private chaseActive = false;
+  private walkSliceIdx = 0;
+  private paused = false;
+  private disposed = false;
   private initialized = false;
   private volume = 0.75;
   private muted = false;
@@ -53,8 +73,75 @@ export class HorrorAudioEngine {
 
       this.startAmbience();
       this.initialized = true;
+      void this.preloadSfxBuffers();
     } catch {
       // Ignore audio init errors in restricted headless environments
+    }
+  }
+
+  private async preloadSfxBuffers(): Promise<void> {
+    if (!this.ctx || typeof fetch === 'undefined') return;
+    const entries = Object.entries(AUDIO_ASSET_URLS) as Array<[AudioAssetKey, string]>;
+    await Promise.all(
+      entries.map(async ([key, url]) => {
+        try {
+          const res = await fetch(url);
+          if (!res.ok || !this.ctx || this.disposed) return;
+          const arr = await res.arrayBuffer();
+          if (!this.ctx || this.disposed) return;
+          const decoded = await this.ctx.decodeAudioData(arr);
+          if (this.disposed) return;
+          this.sfxBuffers[key] = decoded;
+          if (key === 'bgmParanormal') {
+            this.ensureBgmParanormalLoop();
+          }
+        } catch {
+          // Graceful fallback to procedural SFX if fetch/decode is blocked
+        }
+      })
+    );
+  }
+
+  private ensureBgmParanormalLoop(): void {
+    if (!this.ctx || !this.normalMusicGain || this.bgmParanormalSource || this.disposed) return;
+    const buf = this.sfxBuffers.bgmParanormal;
+    if (!buf) return;
+    try {
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      src.connect(this.normalMusicGain);
+      src.start(this.ctx.currentTime);
+      this.bgmParanormalSource = src;
+    } catch {
+      this.bgmParanormalSource = null;
+    }
+  }
+
+  private startChaseIntroLoop(): void {
+    if (!this.ctx || !this.chaseMusicGain || this.chaseIntroSource || this.disposed) return;
+    const buf = this.sfxBuffers.chaseIntro;
+    if (!buf) return;
+    try {
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      src.connect(this.chaseMusicGain);
+      src.start(this.ctx.currentTime);
+      this.chaseIntroSource = src;
+    } catch {
+      this.chaseIntroSource = null;
+    }
+  }
+
+  private stopChaseIntroLoop(): void {
+    const src = this.chaseIntroSource;
+    if (!src || !this.ctx) return;
+    this.chaseIntroSource = null;
+    try {
+      src.stop(this.ctx.currentTime + 0.19);
+    } catch {
+      // Ignore already stopped source
     }
   }
 
@@ -67,15 +154,21 @@ export class HorrorAudioEngine {
   }
 
   public pauseAmbience(paused: boolean): void {
+    this.paused = paused;
     if (!this.ctx) return;
+    if (paused) {
+      this.chaseActive = false;
+      this.stopChaseIntroLoop();
+    }
     if (this.ambienceGain) {
-      this.ambienceGain.gain.setTargetAtTime(paused ? 0.0 : 0.34, this.ctx.currentTime, 0.08);
+      this.ambienceGain.gain.setTargetAtTime(paused ? 0.0 : 0.28, this.ctx.currentTime, 0.08);
     }
     if (this.normalMusicGain) {
-      this.normalMusicGain.gain.setTargetAtTime(paused ? 0.0 : 0.45 * (1 - this.chaseBlend * 0.85), this.ctx.currentTime, 0.12);
+      const normalTarget = paused ? 0.0 : this.chaseActive ? 0.02 : 0.56;
+      this.normalMusicGain.gain.setTargetAtTime(normalTarget, this.ctx.currentTime, 0.1);
     }
     if (this.chaseMusicGain) {
-      this.chaseMusicGain.gain.setTargetAtTime(paused ? 0.0 : 0.72 * this.chaseBlend, this.ctx.currentTime, 0.12);
+      this.chaseMusicGain.gain.setTargetAtTime(paused || !this.chaseActive ? 0.0 : 0.88, this.ctx.currentTime, 0.08);
     }
   }
 
@@ -135,11 +228,12 @@ export class HorrorAudioEngine {
     lfo.start();
 
     const windGain = this.ctx.createGain();
-    windGain.gain.value = 0.28;
+    windGain.gain.value = 0.24;
     wind.connect(windFilter);
     windFilter.connect(windGain);
     windGain.connect(this.ambienceGain);
     wind.start();
+    this.windSource = wind;
   }
 
   public updateTension(
@@ -147,22 +241,37 @@ export class HorrorAudioEngine {
     entityDist: number,
     active: boolean,
     entityEnabled: boolean,
-    entityMode: EntityMode = 'patrol'
+    _entityMode: EntityMode = 'patrol',
+    entitySeesPlayer = false
   ): void {
-    if (!this.initialized || !this.ctx || !active || this.muted) return;
+    if (!this.initialized || !this.ctx || !active || this.muted || this.paused) return;
 
-    const isChasing = entityEnabled && (entityMode === 'chase' || entityMode === 'telegraph');
-    const targetBlend = isChasing ? 1 : 0;
-    this.chaseBlend += (targetBlend - this.chaseBlend) * Math.min(1, dt * (isChasing ? 6.5 : 2.2));
+    this.ensureBgmParanormalLoop();
+
+    const seesNow = entityEnabled && entitySeesPlayer;
+    if (seesNow && !this.chaseActive) {
+      this.chaseActive = true;
+      this.startChaseIntroLoop();
+    } else if (!seesNow && this.chaseActive) {
+      this.chaseActive = false;
+      this.stopChaseIntroLoop();
+    } else if (seesNow && !this.chaseIntroSource && this.sfxBuffers.chaseIntro) {
+      this.startChaseIntroLoop();
+    }
+
+    const targetBlend = seesNow ? 1 : 0;
+    this.chaseBlend += (targetBlend - this.chaseBlend) * Math.min(1, dt * (seesNow ? 9.0 : 5.5));
+
     if (this.normalMusicGain) {
-      this.normalMusicGain.gain.setTargetAtTime(0.45 * (1 - this.chaseBlend * 0.88), this.ctx.currentTime, 0.08);
+      const normalVol = seesNow ? 0.02 : 0.56;
+      this.normalMusicGain.gain.setTargetAtTime(normalVol, this.ctx.currentTime, seesNow ? 0.06 : 0.14);
     }
     if (this.chaseMusicGain) {
-      this.chaseMusicGain.gain.setTargetAtTime(0.72 * this.chaseBlend, this.ctx.currentTime, 0.08);
+      this.chaseMusicGain.gain.setTargetAtTime(seesNow ? 0.88 : 0.0, this.ctx.currentTime, seesNow ? 0.05 : 0.06);
     }
 
-    // Normal exploration background music: sparse, haunting gothic minor piano/music-box notes & bowed bass pad
-    if (this.chaseBlend < 0.85) {
+    // Only play fallback synth motif while paranormal BGM buffer is still decoding
+    if (!this.sfxBuffers.bgmParanormal && this.chaseBlend < 0.85) {
       this.normalNoteTimer -= dt;
       if (this.normalNoteTimer <= 0) {
         this.playNormalExplorationPhrase(this.normalStep++);
@@ -170,8 +279,8 @@ export class HorrorAudioEngine {
       }
     }
 
-    // Intense chase music: urgent pulsing low ostinato + screeching dissonant string accents
-    if (this.chaseBlend > 0.08) {
+    // Only play fallback chase synth pulse while horror intro buffer is still decoding
+    if (!this.sfxBuffers.chaseIntro && seesNow && this.chaseBlend > 0.08) {
       this.chasePulseTimer -= dt;
       if (this.chasePulseTimer <= 0) {
         this.playChasePulse(this.chaseStep++);
@@ -401,6 +510,46 @@ export class HorrorAudioEngine {
     src.start(t, Math.random() * 1.1, dur);
   }
 
+  private playDecodedClip(
+    key: AudioAssetKey,
+    opts?: {
+      vol?: number;
+      pan?: number;
+      playbackRate?: number;
+      offsetSec?: number;
+      durationSec?: number;
+      fadeInSec?: number;
+      fadeOutSec?: number;
+    }
+  ): boolean {
+    const buf = this.sfxBuffers[key];
+    if (!buf || !this.ctx || !this.masterGain) return false;
+    const t = this.ctx.currentTime;
+    const rate = opts?.playbackRate ?? 1.0;
+    const offset = Math.min(Math.max(0, opts?.offsetSec ?? 0), Math.max(0, buf.duration - 0.05));
+    const rawAvail = Math.max(0.05, (buf.duration - offset) / rate);
+    const dur = opts?.durationSec !== undefined ? Math.min(opts.durationSec, rawAvail) : rawAvail;
+    const vol = opts?.vol ?? 0.8;
+    const fadeIn = Math.min(opts?.fadeInSec ?? 0.015, dur * 0.25);
+    const fadeOut = Math.min(opts?.fadeOutSec ?? 0.08, dur * 0.45);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + fadeIn);
+    if (dur > fadeIn + fadeOut + 0.02) {
+      g.gain.setValueAtTime(vol, t + dur - fadeOut);
+    }
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(g);
+    this.connectPanned(g, opts?.pan ?? 0);
+    src.start(t, offset, dur * rate);
+    src.stop(t + dur + 0.04);
+    return true;
+  }
+
   public playCue(cue: AudioCue): void {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
     const t = this.ctx.currentTime;
@@ -408,12 +557,41 @@ export class HorrorAudioEngine {
     const pan = cue.pan ?? 0;
 
     switch (cue.type) {
-      case 'footstep_player':
+      case 'footstep_player': {
+        const offsets = [0.12, 0.62, 1.12, 1.62];
+        const offsetSec = offsets[this.walkSliceIdx % offsets.length];
+        this.walkSliceIdx += 1;
+        if (
+          this.playDecodedClip('walk', {
+            vol: vol * 0.85,
+            pan: 0,
+            playbackRate: 0.96 + Math.random() * 0.08,
+            offsetSec,
+            durationSec: 0.34,
+            fadeInSec: 0.02,
+            fadeOutSec: 0.08,
+          })
+        ) {
+          break;
+        }
         this.playNoiseBurst(0.085, 165, 1.3, vol * 0.28, 0, 'lowpass');
         this.playNoiseBurst(0.055, 580, 1.8, vol * 0.08, 0, 'bandpass');
         break;
+      }
 
       case 'footstep_creak': {
+        if (
+          this.playDecodedClip('creak', {
+            vol: vol * 0.82,
+            pan: 0,
+            playbackRate: 0.95 + Math.random() * 0.1,
+            durationSec: 1.35,
+            fadeInSec: 0.02,
+            fadeOutSec: 0.32,
+          })
+        ) {
+          break;
+        }
         const osc = this.ctx.createOscillator();
         const g = this.ctx.createGain();
         osc.type = 'sawtooth';
@@ -683,28 +861,86 @@ export class HorrorAudioEngine {
       }
 
       case 'granny_laugh': {
-        // Eerie raspy descending cackle bursts
-        const notes = [510, 468, 412, 365, 318];
+        const laughBuf = this.sfxBuffers.monsterLaugh;
+        if (laughBuf && this.ctx && this.masterGain) {
+          const rate = 1.96 + Math.random() * 0.14;
+          const dur = Math.min(2.6, Math.max(0.25, laughBuf.duration / rate));
+          const src = this.ctx.createBufferSource();
+          src.buffer = laughBuf;
+          src.playbackRate.value = rate;
+
+          // Strip deep male chest resonance (< 520 Hz) and boost bright elderly-female vocal formants
+          const hp = this.ctx.createBiquadFilter();
+          hp.type = 'highpass';
+          hp.frequency.value = 520;
+          hp.Q.value = 0.85;
+
+          const f1 = this.ctx.createBiquadFilter();
+          f1.type = 'peaking';
+          f1.frequency.value = 1520;
+          f1.Q.value = 1.9;
+          f1.gain.value = 8.5;
+
+          const f2 = this.ctx.createBiquadFilter();
+          f2.type = 'peaking';
+          f2.frequency.value = 2850;
+          f2.Q.value = 2.3;
+          f2.gain.value = 5.5;
+
+          const lp = this.ctx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.value = 5600;
+
+          const g = this.ctx.createGain();
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.linearRampToValueAtTime(Math.min(1.0, vol * 0.96), t + 0.035);
+          if (dur > 0.65) {
+            g.gain.setValueAtTime(Math.min(1.0, vol * 0.96), t + dur - 0.52);
+          }
+          g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+          // Subtle eerie mansion hallway echo
+          const delay = this.ctx.createDelay(0.5);
+          delay.delayTime.value = 0.17;
+          const echoGain = this.ctx.createGain();
+          echoGain.gain.value = 0.24;
+
+          src.connect(hp);
+          hp.connect(f1);
+          f1.connect(f2);
+          f2.connect(lp);
+          lp.connect(g);
+          this.connectPanned(g, pan);
+          g.connect(delay);
+          delay.connect(echoGain);
+          this.connectPanned(echoGain, -pan * 0.35);
+
+          src.start(t);
+          src.stop(t + dur + 0.05);
+          break;
+        }
+        // Fallback eerie high-pitched elderly lady cackle bursts
+        const notes = [860, 790, 710, 650, 580];
         notes.forEach((freq, idx) => {
           if (!this.ctx || !this.masterGain) return;
-          const offset = idx * 0.13 + Math.random() * 0.02;
+          const offset = idx * 0.115 + Math.random() * 0.02;
           const osc = this.ctx.createOscillator();
           const flt = this.ctx.createBiquadFilter();
           const g = this.ctx.createGain();
           osc.type = 'sawtooth';
           osc.frequency.setValueAtTime(freq, t + offset);
-          osc.frequency.exponentialRampToValueAtTime(freq * 0.8, t + offset + 0.11);
+          osc.frequency.exponentialRampToValueAtTime(freq * 0.82, t + offset + 0.1);
           flt.type = 'bandpass';
-          flt.frequency.value = 1150 - idx * 95;
-          flt.Q.value = 3.8;
+          flt.frequency.value = 1850 - idx * 140;
+          flt.Q.value = 3.6;
           g.gain.setValueAtTime(0.001, t + offset);
-          g.gain.linearRampToValueAtTime(0.12 * vol, t + offset + 0.02);
-          g.gain.exponentialRampToValueAtTime(0.001, t + offset + 0.12);
+          g.gain.linearRampToValueAtTime(0.11 * vol, t + offset + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.001, t + offset + 0.11);
           osc.connect(flt);
           flt.connect(g);
           this.connectPanned(g, pan);
           osc.start(t + offset);
-          osc.stop(t + offset + 0.13);
+          osc.stop(t + offset + 0.12);
         });
         break;
       }
@@ -759,6 +995,18 @@ export class HorrorAudioEngine {
       }
 
       case 'wood_groan': {
+        if (
+          this.playDecodedClip('creak', {
+            vol: vol * 0.45,
+            pan,
+            playbackRate: 0.88,
+            durationSec: 1.5,
+            fadeInSec: 0.08,
+            fadeOutSec: 0.45,
+          })
+        ) {
+          break;
+        }
         this.playWoodGroan(vol);
         break;
       }
@@ -847,6 +1095,46 @@ export class HorrorAudioEngine {
         break;
       }
 
+      case 'gun_shot': {
+        if (
+          this.playDecodedClip('gunShot', {
+            vol: Math.min(1.0, vol * 0.96),
+            pan: 0,
+            playbackRate: 1.0,
+            durationSec: 2.8,
+            fadeInSec: 0.005,
+            fadeOutSec: 0.65,
+          })
+        ) {
+          break;
+        }
+        this.playNoiseBurst(0.28, 360, 0.7, vol * 0.95, 0, 'lowpass');
+        this.playNoiseBurst(0.14, 1450, 1.2, vol * 0.75, 0, 'bandpass');
+        break;
+      }
+
+      case 'gun_reload': {
+        if (
+          this.playDecodedClip('gunReload', {
+            vol: Math.min(1.0, vol * 0.9),
+            pan: 0,
+            playbackRate: 1.0,
+            durationSec: 1.6,
+            fadeInSec: 0.01,
+            fadeOutSec: 0.25,
+          })
+        ) {
+          break;
+        }
+        this.playNoiseBurst(0.06, 1750, 2.8, vol * 0.45, 0, 'bandpass');
+        break;
+      }
+
+      case 'gun_empty': {
+        this.playNoiseBurst(0.04, 2100, 4.4, vol * 0.48, 0, 'bandpass');
+        break;
+      }
+
       case 'escape_win': {
         // Relief dawn chord
         [261.6, 329.6, 392.0, 523.2].forEach((freq, idx) => {
@@ -869,13 +1157,20 @@ export class HorrorAudioEngine {
   }
 
   public dispose(): void {
+    this.disposed = true;
     try {
+      this.bgmParanormalSource?.stop();
+      this.chaseIntroSource?.stop();
+      this.windSource?.stop();
       this.droneOsc1?.stop();
       this.droneOsc2?.stop();
       this.ctx?.close();
     } catch {
       // Ignore cleanup failures
     }
+    this.bgmParanormalSource = null;
+    this.chaseIntroSource = null;
+    this.windSource = null;
     this.ctx = null;
     this.initialized = false;
   }

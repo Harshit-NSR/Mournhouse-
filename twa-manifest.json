@@ -1,0 +1,28 @@
+{
+  "packageId": "com.mournhouse.horror.game",
+  "host": "ais-pre-i7kuqz4nqhuzqpuj3vlhrl-951502273131.asia-east1.run.app",
+  "name": "Mournhouse Horror",
+  "shortName": "Mournhouse",
+  "startUrl": "/",
+  "themeColor": "#07080a",
+  "navigationColor": "#07080a",
+  "backgroundColor": "#07080a",
+  "display": "standalone",
+  "orientation": "landscape",
+  "fingerprints": [],
+  "iconUrl": "https://ais-pre-i7kuqz4nqhuzqpuj3vlhrl-951502273131.asia-east1.run.app/favicon.ico",
+  "maskableIconUrl": "https://ais-pre-i7kuqz4nqhuzqpuj3vlhrl-951502273131.asia-east1.run.app/favicon.ico",
+  "shortcuts": [],
+  "generatorApp": "Bubblewrap CLI",
+  "webManifestUrl": "https://ais-pre-i7kuqz4nqhuzqpuj3vlhrl-951502273131.asia-east1.run.app/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaVersion": false,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "android"
+  },
+  "minSdkVersion": 21,
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1
+}

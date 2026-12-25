@@ -1,4 +1,5 @@
 import {
+  CELL_SIZE,
   CREAK_FLOOR_COORDS,
   ENTITY_PATROL_WAYPOINTS,
   ENTITY_SPAWN,
@@ -14,8 +15,10 @@ import {
   PLAYER_SPAWN,
   STAIR_Z_MAX,
   STAIR_Z_MIN,
+  WALL_CODE_CLUE_SPOTS,
   WALL_SCONCES,
   createInitialBearTraps,
+  createInitialCandles,
   createInitialDoors,
   createInitialFixtures,
   createInitialNoiseTraps,
@@ -38,6 +41,7 @@ import {
   InputState,
   InteractionPrompt,
   ItemId,
+  WorldFixture,
   WorldItem,
   WorldState,
   countUnlockedLocks,
@@ -46,13 +50,81 @@ import {
 
 export const PLAYER_RADIUS = 0.15;
 export const ENTITY_RADIUS = 0.31;
-export const INTERACT_DISTANCE = 2.15;
+export const INTERACT_DISTANCE = 1.15;
 export const CATCH_DISTANCE = 0.85;
 export const BASE_ENTITY_SPEED = 1.08;
 export const BASE_PLAYER_SPEED = 2.35;
 export const BASE_SPRINT_SPEED = 3.35;
 export const BASE_CROUCH_SPEED = 1.38;
-export const DRAWER_TRAY_OFFSET = 0.24;
+export const DRAWER_TRAY_OFFSET = 0.18;
+export const DRAWER_SECTION_LABELS = ['Top (1)', 'Middle (2)', 'Bottom (3)'] as const;
+
+export function getDrawerSections(f: WorldFixture): [boolean, boolean, boolean] {
+  if (Array.isArray(f.sectionsOpened) && f.sectionsOpened.length === 3) {
+    return [Boolean(f.sectionsOpened[0]), Boolean(f.sectionsOpened[1]), Boolean(f.sectionsOpened[2])];
+  }
+  const initial: [boolean, boolean, boolean] = [Boolean(f.opened), Boolean(f.opened), Boolean(f.opened)];
+  f.sectionsOpened = initial;
+  return [...initial] as [boolean, boolean, boolean];
+}
+
+export function getAimedDrawerSection(p: WorldState['player'], horizDistTiles = 0.72): 0 | 1 | 2 {
+  const eyeRelY = p.crouching ? 0.84 : 1.66;
+  const distMeters = Math.max(0.45, Math.min(2.6, horizDistTiles * CELL_SIZE));
+  const hitY = eyeRelY + Math.tan(p.pitch) * distMeters;
+  if (hitY >= 0.74) return 0;
+  if (hitY >= 0.44) return 1;
+  return 2;
+}
+
+export function toggleDrawerSection(world: WorldState, fixtureUid: string, section: 0 | 1 | 2): boolean {
+  const f = world.fixtures.find((fix) => fix.uid === fixtureUid && fix.type === 'drawer_cabinet');
+  if (!f) return false;
+
+  const sections = getDrawerSections(f);
+  sections[section] = !sections[section];
+  f.sectionsOpened = sections;
+  f.opened = sections[0] || sections[1] || sections[2];
+
+  const trayX = f.x + Math.sin(f.rotationY) * DRAWER_TRAY_OFFSET;
+  const trayZ = f.z + Math.cos(f.rotationY) * DRAWER_TRAY_OFFSET;
+
+  if (sections[section]) {
+    let foundName: string | null = null;
+    world.items.forEach((it) => {
+      if (it.hiddenIn === f.uid && (it.hiddenSection ?? 1) === section) {
+        it.hiddenIn = undefined;
+        it.hiddenSection = section;
+        it.floor = f.floor;
+        it.x = trayX;
+        it.z = trayZ;
+        it.roomId = f.roomId;
+        foundName = ITEM_CATALOG[it.itemId].name;
+      }
+    });
+    world.pendingAudio.push({ type: 'drawer_open', volume: 0.72 });
+    emitNoise(world, f.floor, f.x, f.z, 9.0, 'drawer');
+    if (foundName) {
+      setStatus(world, `Found ${foundName}.`, 2.0);
+    }
+  } else {
+    world.items.forEach((it) => {
+      if (
+        !it.hiddenIn &&
+        it.uid !== world.player.heldItemUid &&
+        it.floor === f.floor &&
+        (it.hiddenSection ?? 1) === section &&
+        Math.hypot(it.x - trayX, it.z - trayZ) < 0.42
+      ) {
+        it.hiddenIn = f.uid;
+        it.hiddenSection = section;
+      }
+    });
+    world.pendingAudio.push({ type: 'drawer_close', volume: 0.65 });
+    emitNoise(world, f.floor, f.x, f.z, 7.6, 'drawer');
+  }
+  return true;
+}
 
 export function createRng(seed: number): () => number {
   let a = seed >>> 0;
@@ -91,6 +163,7 @@ export function createInitialWorldState(settings: GameSettings, seed = 1337): Wo
   const bearTraps = createInitialBearTraps();
   const creakTiles = new Set<string>(CREAK_FLOOR_COORDS.map(([f, x, z]) => `${f}:${x},${z}`));
   const exitDoorCode = generateExitCode(rng);
+  const wallCodeClue = { ...WALL_CODE_CLUE_SPOTS[Math.floor(rng() * WALL_CODE_CLUE_SPOTS.length)] };
 
   let uidCounter = 1;
   const makeItem = (
@@ -99,7 +172,8 @@ export function createInitialWorldState(settings: GameSettings, seed = 1337): Wo
     x: number,
     z: number,
     roomId: WorldItem['roomId'],
-    hiddenIn?: string
+    hiddenIn?: string,
+    hiddenSection?: 0 | 1 | 2
   ): WorldItem => ({
     uid: `item_${uidCounter++}`,
     itemId,
@@ -107,6 +181,7 @@ export function createInitialWorldState(settings: GameSettings, seed = 1337): Wo
     x,
     z,
     hiddenIn,
+    hiddenSection,
     roomId,
     bobSeed: rng() * Math.PI * 2,
   });
@@ -117,14 +192,17 @@ export function createInitialWorldState(settings: GameSettings, seed = 1337): Wo
   const safeFix = fixtures.find((f) => f.uid === 'safe_study')!;
   const crateFix = fixtures.find((f) => f.uid === 'crate_attic')!;
   const chestFix = fixtures.find((f) => f.uid === 'chest_cellar')!;
+  const gunChestFix = fixtures.find((f) => f.uid === 'chest_gun')!;
   const digFix = fixtures.find((f) => f.uid === 'dig_courtyard')!;
   items.push(makeItem('keypad_code', safeFix.floor, safeFix.x, safeFix.z, safeFix.roomId, safeFix.uid));
   items.push(makeItem('crowbar', crateFix.floor, crateFix.x, crateFix.z, crateFix.roomId, crateFix.uid));
   items.push(makeItem('master_key', chestFix.floor, chestFix.x, chestFix.z, chestFix.roomId, chestFix.uid));
+  items.push(makeItem('gun', gunChestFix.floor, gunChestFix.x, gunChestFix.z, gunChestFix.roomId, gunChestFix.uid));
   items.push(makeItem('padlock_key', digFix.floor, digFix.x, digFix.z, digFix.roomId, digFix.uid));
 
-  // Hammer starts hidden inside Master Bedroom drawers so player finds tools by searching drawers!
+  // Hammer starts hidden inside one of the 3 Master Bedroom drawer sections!
   const masterDrawer = fixtures.find((f) => f.uid === 'drawer_master')!;
+  const masterSection = (Math.floor(rng() * 3) as 0 | 1 | 2);
   items.push(
     makeItem(
       'hammer',
@@ -132,20 +210,36 @@ export function createInitialWorldState(settings: GameSettings, seed = 1337): Wo
       masterDrawer.x + Math.sin(masterDrawer.rotationY) * DRAWER_TRAY_OFFSET,
       masterDrawer.z + Math.cos(masterDrawer.rotationY) * DRAWER_TRAY_OFFSET,
       masterDrawer.roomId,
-      masterDrawer.uid
+      masterDrawer.uid,
+      masterSection
     )
   );
 
-  // Remaining tools & supplies hidden inside shuffled drawers throughout the 3 floors
+  // Remaining tools & supplies hidden inside shuffled drawer sections (0=Top, 1=Middle, 2=Bottom) across all 4 floors
   const otherDrawers = shuffle(
     fixtures.filter((f) => f.type === 'drawer_cabinet' && f.uid !== masterDrawer.uid),
     rng
   );
 
+  // Place the Vintage Lighter visibly right on top of the Master Bedroom dresser where the player spawns!
+  const lighterItem = makeItem(
+    'lighter',
+    masterDrawer.floor,
+    masterDrawer.x + 0.16,
+    masterDrawer.z,
+    masterDrawer.roomId
+  );
+  lighterItem.yOffset = 1.15;
+  items.push(lighterItem);
+
   const drawerItems: ItemId[] = [
     'shovel',
     'wire_cutters',
     'safe_key',
+    'ammo',
+    'ammo',
+    'ammo',
+    'ammo',
     'ward_flare',
     'ward_flare',
     'battery',
@@ -154,9 +248,23 @@ export function createInitialWorldState(settings: GameSettings, seed = 1337): Wo
     'glass_bottle',
   ];
 
+  // Reserve at least 4 drawer cabinets completely empty (use at most 9 of the 13 non-master drawers).
+  const usableDrawerCount = Math.min(9, otherDrawers.length);
+  const usedSectionsByDrawer = new Map<string, number[]>();
+
   for (let i = 0; i < drawerItems.length; i++) {
-    if (i < otherDrawers.length) {
-      const d = otherDrawers[i];
+    if (usableDrawerCount > 0) {
+      const d = otherDrawers[i % usableDrawerCount];
+      const used = usedSectionsByDrawer.get(d.uid) ?? [];
+      let sec = Math.floor(rng() * 3) as 0 | 1 | 2;
+      if (used.includes(sec)) {
+        sec = (((used[used.length - 1] ?? 0) + 1) % 3) as 0 | 1 | 2;
+        if (used.includes(sec)) {
+          sec = ([0, 1, 2].find((s) => !used.includes(s)) ?? 0) as 0 | 1 | 2;
+        }
+      }
+      used.push(sec);
+      usedSectionsByDrawer.set(d.uid, used);
       items.push(
         makeItem(
           drawerItems[i],
@@ -164,7 +272,8 @@ export function createInitialWorldState(settings: GameSettings, seed = 1337): Wo
           d.x + Math.sin(d.rotationY) * DRAWER_TRAY_OFFSET,
           d.z + Math.cos(d.rotationY) * DRAWER_TRAY_OFFSET,
           d.roomId,
-          d.uid
+          d.uid,
+          sec
         )
       );
     } else {
@@ -184,6 +293,7 @@ export function createInitialWorldState(settings: GameSettings, seed = 1337): Wo
     doors,
     noiseTraps,
     bearTraps,
+    candles: createInitialCandles(),
     sconces: WALL_SCONCES,
     creakTiles,
     fixtures,
@@ -220,6 +330,9 @@ export function createInitialWorldState(settings: GameSettings, seed = 1337): Wo
       currentRoom: 'master',
       trappedTimer: 0,
       trappedInUid: null,
+      gunAmmo: 0,
+      gunFireCooldown: 0,
+      gunRecoil: 0,
     },
     entity: {
       floor: ENTITY_SPAWN.floor,
@@ -243,6 +356,8 @@ export function createInitialWorldState(settings: GameSettings, seed = 1337): Wo
       stepCount: 0,
       distToPlayer: 15,
       alertness: 0,
+      seesPlayer: false,
+      ambientLaughTimer: 11.0 + rng() * 14.0,
     },
     stats: {
       day: 1,
@@ -261,6 +376,8 @@ export function createInitialWorldState(settings: GameSettings, seed = 1337): Wo
     caughtTimer: 0,
     pendingAudio: [],
     exitDoorCode,
+    wallCodeClue,
+    keypadOpen: false,
     totalTicks: 0,
     cutscene: {
       kind: 'none',
@@ -380,6 +497,12 @@ function getCrawlwayOrientH(grid: number[][], gx: number, gz: number): boolean {
   return horizOpen && !vertOpen ? true : vertOpen && !horizOpen ? false : Boolean(nWall || sWall);
 }
 
+const STAIR_DEFS: ReadonlyArray<{ x1: number; x2: number; lower: FloorIndex; upper: FloorIndex }> = [
+  { x1: 10, x2: 10, lower: 0, upper: 1 },
+  { x1: 7, x2: 8, lower: 1, upper: 2 },
+  { x1: 11, x2: 11, lower: 2, upper: 3 },
+];
+
 export function canCircleStand(
   world: WorldState,
   floor: FloorIndex,
@@ -389,6 +512,24 @@ export function canCircleStand(
   asEntity: boolean,
   crouching = false
 ): boolean {
+  // Solid stair side-railings & Floor-1 Basement pit guardrail prevent BOTH player and Granny from clipping sideways off stairs!
+  for (let i = 0; i < STAIR_DEFS.length; i++) {
+    const s = STAIR_DEFS[i];
+    if (floor !== s.lower && floor !== s.upper) continue;
+    if (
+      circleIntersectsRect(x, z, radius, s.x1 - 0.04, s.x1 + 0.05, STAIR_Z_MIN + 0.03, STAIR_Z_MAX + 0.97) ||
+      circleIntersectsRect(x, z, radius, s.x2 + 1 - 0.05, s.x2 + 1 + 0.04, STAIR_Z_MIN + 0.03, STAIR_Z_MAX + 0.97)
+    ) {
+      return false;
+    }
+    // Protect Ground Floor (1) south rim of Basement stairwell pit (x=10, z=8) so nobody drops onto STAIR01 from the back
+    if (s.lower === 0 && floor === 1 && z >= STAIR_Z_MAX + 0.55) {
+      if (circleIntersectsRect(x, z, radius, s.x1 - 0.04, s.x2 + 1.04, STAIR_Z_MAX + 0.94, STAIR_Z_MAX + 1.05)) {
+        return false;
+      }
+    }
+  }
+
   if (asEntity) {
     const offsets: Array<[number, number]> = [
       [-radius, -radius],
@@ -416,7 +557,18 @@ export function canCircleStand(
   for (let gz = gzMin; gz <= gzMax; gz++) {
     for (let gx = gxMin; gx <= gxMax; gx++) {
       if (gz < 0 || gz >= h || gx < 0 || gx >= w) return false;
-      const tile = grid[gz][gx];
+      let tile = grid[gz][gx];
+      // Resolve cross-floor stair entry/exit tiles smoothly so players never snag at stair top/bottom threshold
+      for (let si = 0; si < STAIR_DEFS.length; si++) {
+        const s = STAIR_DEFS[si];
+        if ((floor === s.lower || floor === s.upper) && gx >= s.x1 && gx <= s.x2 && x >= s.x1 && x <= s.x2 + 1) {
+          if (gz === STAIR_Z_MIN - 1 && z >= STAIR_Z_MIN - 0.25 && z <= STAIR_Z_MIN + 0.65) {
+            tile = world.floors[s.upper][gz][gx];
+          } else if (gz === STAIR_Z_MAX + 1 && z >= STAIR_Z_MAX + 0.35 && z <= STAIR_Z_MAX + 1.25 && floor === s.lower) {
+            tile = world.floors[s.lower][gz][gx];
+          }
+        }
+      }
       if (tile === 0 || tile === 11) continue;
 
       if (tile === 7) {
@@ -504,7 +656,7 @@ export function canCircleStand(
     }
   }
 
-  // Solid interactive fixtures (wardrobes, beds, tables, safes, crates, chests)
+  // Solid interactive fixtures (wardrobes, enlarged Gothic bed/sofas, tables, safes, crates, chests, 3-section drawers)
   const hidingUid = world.player.hidingInFixtureUid;
   for (let i = 0; i < world.fixtures.length; i++) {
     const f = world.fixtures[i];
@@ -515,11 +667,16 @@ export function canCircleStand(
       hx = 0.24;
       hz = 0.14;
     } else if (f.type === 'bed') {
-      hx = 0.36;
-      hz = 0.25;
+      if (f.uid === 'bed_master' || f.uid === 'bed_attic' || f.uid === 'bed_eaves') {
+        hx = 0.42;
+        hz = 0.31;
+      } else {
+        hx = 0.36;
+        hz = 0.14;
+      }
     } else if (f.type === 'table') {
-      hx = 0.36;
-      hz = 0.2;
+      hx = 0.32;
+      hz = 0.17;
     } else if (f.type === 'safe') {
       hx = 0.16;
       hz = 0.14;
@@ -541,6 +698,35 @@ export function canCircleStand(
   }
 
   return true;
+}
+
+function resolveStuckPlayer(world: WorldState): void {
+  const p = world.player;
+  if (p.hidingInFixtureUid || canCircleStand(world, p.floor, p.x, p.z, PLAYER_RADIUS, false, p.crouching)) {
+    return;
+  }
+  const floorsToTry: FloorIndex[] = [p.floor];
+  if (p.floor === 0) floorsToTry.push(1);
+  else if (p.floor === 1) floorsToTry.push(0, 2);
+  else if (p.floor === 2) floorsToTry.push(1, 3);
+  else floorsToTry.push(2);
+
+  for (const tf of floorsToTry) {
+    for (const r of [0.05, 0.11, 0.18, 0.28, 0.40, 0.52]) {
+      for (let k = 0; k < 12; k++) {
+        const ang = (k / 12) * Math.PI * 2;
+        const cx = p.x + Math.cos(ang) * r;
+        const cz = p.z + Math.sin(ang) * r;
+        if (canCircleStand(world, tf, cx, cz, PLAYER_RADIUS, false, p.crouching)) {
+          p.floor = tf;
+          p.x = cx;
+          p.z = cz;
+          p.y = getFloorHeightAt(cx, cz, tf);
+          return;
+        }
+      }
+    }
+  }
 }
 
 export function moveWithCollision(
@@ -601,6 +787,18 @@ export function moveWithCollision(
     }
   }
 
+  // Strictly clamp lateral position inside stair railings whenever already climbing a staircase (both player & Granny)
+  for (let i = 0; i < STAIR_DEFS.length; i++) {
+    const s = STAIR_DEFS[i];
+    if (floor !== s.lower && floor !== s.upper) continue;
+    if (x >= s.x1 - 0.04 && x <= s.x2 + 1.04 && z >= STAIR_Z_MIN + 0.04 && z <= STAIR_Z_MAX + 0.96) {
+      const minX = s.x1 + radius + 0.05;
+      const maxX = s.x2 + 1 - radius - 0.05;
+      if (nx < minX) nx = minX;
+      if (nx > maxX) nx = maxX;
+    }
+  }
+
   let newFloor: FloorIndex = floor;
   let newY = floorToY(floor);
   const onStair01 = isStair01(nx, nz) && (floor === 0 || floor === 1);
@@ -651,6 +849,7 @@ const LOUD_IMPACT_SOURCES = new Set<string>([
   'drawer_close',
   'dig_dirt',
   'bear_trap_snap',
+  'gun_shot',
 ]);
 
 export function emitNoise(
@@ -745,7 +944,7 @@ export function findNearestInteractable(
     const dist = Math.hypot(dx, dz);
     if (dist > distLimit) return;
     const dot = dist > 0.05 ? (dx * lookX + dz * lookZ) / dist : 1;
-    if (dot < 0.78 && dist > 0.72) return;
+    if (dot < 0.84 && dist > 0.52) return;
     // Block prompts from bleeding through solid walls (e.g., drawers behind crawlspace walls)
     if (!skipLos && dist > 0.55) {
       const losOk = hasLineOfSight(world.floors, world.doors, p.floor, p.x, p.z, floor, tx, tz, distLimit + 0.4);
@@ -761,14 +960,77 @@ export function findNearestInteractable(
   for (const it of world.items) {
     if (it.hiddenIn || it.uid === p.heldItemUid) continue;
     const meta = ITEM_CATALOG[it.itemId];
-    consider(it.floor, it.x, it.z, {
-      kind: 'pickup',
-      label: meta.name,
-      sublabel: '',
-      actionText: held ? 'Swap' : 'Take',
-      targetId: it.uid,
-      canAct: true,
-    });
+    const tabletopBonus = it.yOffset !== undefined && it.yOffset > 0.5 && p.pitch >= -0.28 ? -0.35 : 0;
+    consider(
+      it.floor,
+      it.x,
+      it.z,
+      {
+        kind: 'pickup',
+        label: meta.name,
+        sublabel: '',
+        actionText:
+          it.itemId === 'ammo'
+            ? held?.itemId === 'gun'
+              ? 'Load'
+              : 'Need Gun'
+            : held
+            ? 'Swap'
+            : 'Take',
+        targetId: it.uid,
+        canAct: true,
+      },
+      maxDist,
+      tabletopBonus,
+      tabletopBonus < 0
+    );
+  }
+
+  for (const candle of world.candles) {
+    if (candle.lit) continue;
+    const candleDist = Math.hypot(candle.x - p.x, candle.z - p.z);
+    const candleBonus =
+      held?.itemId === 'lighter' && candle.yOffset > 0.5 && p.pitch >= -0.35 ? -0.45 : held?.itemId === 'lighter' ? -0.18 : 0;
+    consider(
+      candle.floor,
+      candle.x,
+      candle.z,
+      {
+        kind: 'candle',
+        label: candle.label,
+        sublabel: held?.itemId === 'lighter' ? 'Strike flame to illuminate room' : 'Needs Vintage Lighter',
+        actionText: held?.itemId === 'lighter' ? 'Light' : 'Need Lighter',
+        targetId: candle.uid,
+        canAct: held?.itemId === 'lighter',
+      },
+      2.45,
+      candleBonus,
+      candleDist < 1.45
+    );
+  }
+
+  // Random wall 4-digit escape code clue inspection
+  if (world.wallCodeClue) {
+    const wc = world.wallCodeClue;
+    const wcDist = Math.hypot(wc.x - p.x, wc.z - p.z);
+    if (wc.floor === p.floor && wcDist < 2.25) {
+      consider(
+        wc.floor,
+        wc.x,
+        wc.z,
+        {
+          kind: 'wall_code',
+          label: 'Scrawled Wall Code',
+          sublabel: p.hasSeenCode ? `Door Code: ${world.exitDoorCode}` : 'Four digits scratched into the wall',
+          actionText: 'Read Code',
+          targetId: 'wall_code',
+          canAct: true,
+        },
+        2.25,
+        -0.12,
+        true
+      );
+    }
   }
 
   for (const key in world.doors) {
@@ -859,32 +1121,48 @@ export function findNearestInteractable(
       });
     } else if (f.type === 'chest') {
       if (f.opened) continue;
-      const can = held?.itemId === 'crowbar';
-      consider(f.floor, f.x, f.z, {
-        kind: 'fixture',
-        label: 'Jammed Chest',
-        sublabel: '',
-        actionText: can ? 'Force Open' : 'Try',
-        targetId: f.uid,
-        canAct: true,
-      });
+      if (f.uid === 'chest_gun') {
+        consider(f.floor, f.x, f.z, {
+          kind: 'fixture',
+          label: 'Metal Gun Box',
+          sublabel: 'Heavy steel case holding a weapon',
+          actionText: 'Open',
+          targetId: f.uid,
+          canAct: true,
+        });
+      } else {
+        const can = held?.itemId === 'crowbar';
+        consider(f.floor, f.x, f.z, {
+          kind: 'fixture',
+          label: 'Jammed Chest',
+          sublabel: '',
+          actionText: can ? 'Force Open' : 'Try',
+          targetId: f.uid,
+          canAct: true,
+        });
+      }
     } else if (f.type === 'drawer_cabinet') {
-      const trayX = f.x + Math.sin(f.rotationY) * (f.opened ? DRAWER_TRAY_OFFSET : 0.14);
-      const trayZ = f.z + Math.cos(f.rotationY) * (f.opened ? DRAWER_TRAY_OFFSET : 0.14);
+      const sections = getDrawerSections(f);
+      const drawerDist = Math.hypot(f.x - p.x, f.z - p.z);
+      const sec = getAimedDrawerSection(p, drawerDist);
+      const secOpen = sections[sec];
+      const secLabel = DRAWER_SECTION_LABELS[sec];
+      const trayX = f.x + Math.sin(f.rotationY) * (secOpen ? DRAWER_TRAY_OFFSET : 0.12);
+      const trayZ = f.z + Math.cos(f.rotationY) * (secOpen ? DRAWER_TRAY_OFFSET : 0.12);
       consider(
         f.floor,
         trayX,
         trayZ,
         {
           kind: 'fixture',
-          label: f.label,
+          label: `${f.label} · ${secLabel}`,
           sublabel: '',
-          actionText: f.opened ? 'Close' : 'Open',
-          targetId: f.uid,
+          actionText: secOpen ? 'Close' : 'Open',
+          targetId: `${f.uid}:${sec}`,
           canAct: true,
         },
         maxDist,
-        f.opened ? 0.45 : 0
+        secOpen ? 0.45 : 0
       );
     } else if (f.type === 'dig_spot') {
       if (f.opened) continue;
@@ -907,10 +1185,10 @@ export function findNearestInteractable(
         actionText = 'Pry Planks';
       } else if (!locks.padlockOpened && held?.itemId === 'padlock_key') {
         actionText = 'Unlock Padlock';
-      } else if (!locks.keypadUnlocked && (held?.itemId === 'keypad_code' || p.hasSeenCode)) {
-        actionText = 'Enter Code';
       } else if (!locks.deadboltUnlocked && held?.itemId === 'master_key') {
         actionText = 'Unlock Deadbolt';
+      } else if (!locks.keypadUnlocked) {
+        actionText = 'Enter Code';
       }
 
       consider(
@@ -925,7 +1203,7 @@ export function findNearestInteractable(
           targetId: f.uid,
           canAct: true,
         },
-        2.6,
+        1.22,
         0,
         true
       );
@@ -946,7 +1224,7 @@ export function findNearestInteractable(
         targetId: trap.uid,
         canAct: true,
       },
-      1.65
+      0.95
     );
   }
 
@@ -982,6 +1260,8 @@ export function dropOrThrowItem(world: WorldState): boolean {
   held.x = tx;
   held.z = tz;
   held.hiddenIn = undefined;
+  held.hiddenSection = undefined;
+  held.yOffset = undefined;
   held.roomId = getRoomAt(p.floor, tx, tz, world.rooms);
 
   world.pendingAudio.push({ type: 'drop', volume: 0.65 });
@@ -1022,6 +1302,65 @@ export function useHeldUtilityItem(world: WorldState): boolean {
       setStatus(world, 'Salt flare blinded her! Run now!', 3.2);
     } else {
       setStatus(world, 'Salt flare burned out — nothing close.', 2.6);
+    }
+    return true;
+  }
+
+  if (held.itemId === 'gun') {
+    const p = world.player;
+    if (p.gunFireCooldown > 0) return false;
+    if (p.gunAmmo <= 0) {
+      p.gunFireCooldown = 0.32;
+      world.pendingAudio.push({ type: 'gun_empty', volume: 0.72 });
+      setStatus(world, 'Out of ammo — search drawers for bullets.', 2.2);
+      return true;
+    }
+
+    p.gunAmmo -= 1;
+    p.gunFireCooldown = 0.55;
+    p.gunRecoil = 1.0;
+    p.screenShake = Math.max(p.screenShake, 0.62);
+    world.pendingAudio.push({ type: 'gun_shot', volume: 1.0 });
+    emitNoise(world, p.floor, p.x, p.z, 22.0, 'gun_shot');
+
+    const e = world.entity;
+    const dx = e.x - p.x;
+    const dz = e.z - p.z;
+    const dist = Math.hypot(dx, dz);
+    const dy = Math.abs(e.y - p.y);
+    const lookX = Math.cos(p.angle);
+    const lookZ = Math.sin(p.angle);
+    const dot = dist > 0.01 ? (dx * lookX + dz * lookZ) / dist : 1;
+
+    if (
+      world.settings.entityEnabled &&
+      e.mode !== 'disabled' &&
+      e.mode !== 'stunned' &&
+      dy <= 3.5 &&
+      dist <= 16.0 &&
+      dot >= 0.94 &&
+      hasLineOfSight(world.floors, world.doors, p.floor, p.x, p.z, e.floor, e.x, e.z, 16.0)
+    ) {
+      e.mode = 'stunned';
+      const preset = world.settings.preset;
+      const killSecs =
+        preset === 'easy' || preset === 'ghost' || preset === 'custom'
+          ? 180
+          : preset === 'normal'
+          ? 150
+          : 120;
+      e.stunTimer = killSecs;
+      e.telegraphTimer = 0;
+      e.alertness = 0;
+      e.seesPlayer = false;
+      e.sawPlayerHideIn = null;
+      const mins = Math.floor(killSecs / 60);
+      const rem = killSecs % 60;
+      const durLabel = rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+      world.pendingAudio.push({ type: 'entity_stun', volume: 0.85 });
+      setStatus(world, `Direct hit! She is gone for ${durLabel}.`, 3.4);
+    } else {
+      setStatus(world, 'Missed!', 1.6);
     }
     return true;
   }
@@ -1126,19 +1465,63 @@ export function tryInteract(world: WorldState): boolean {
     return true;
   }
 
+  if (prompt.kind === 'wall_code') {
+    p.hasSeenCode = true;
+    world.pendingAudio.push({ type: 'pickup', volume: 0.55 });
+    setStatus(world, `Wall Code: ${world.exitDoorCode} — memorized.`, 3.8);
+    return true;
+  }
+
+  if (prompt.kind === 'candle') {
+    const candle = world.candles.find((c) => c.uid === prompt.targetId);
+    if (!candle || candle.lit) return false;
+    if (held?.itemId !== 'lighter') {
+      world.pendingAudio.push({ type: 'locked_rattle', volume: 0.4 });
+      setStatus(world, 'Find the Vintage Lighter to light this candle.', 2.4);
+      return false;
+    }
+    candle.lit = true;
+    world.pendingAudio.push({ type: 'battery_use', volume: 0.72 });
+    setStatus(world, 'Candle lit — warm light fills the room.', 2.4);
+    return true;
+  }
+
   if (prompt.kind === 'pickup') {
     const item = world.items.find((it) => it.uid === prompt.targetId);
     if (!item) return false;
+
+    if (item.itemId === 'ammo') {
+      if (held?.itemId !== 'gun') {
+        world.pendingAudio.push({ type: 'locked_rattle', volume: 0.45 });
+        setStatus(world, 'Hold the gun in hand to load ammo.', 2.4);
+        return false;
+      }
+      if (p.gunAmmo >= 6) {
+        setStatus(world, 'Revolver cylinder is already full (6/6).', 2.0);
+        return false;
+      }
+      const added = Math.min(2, 6 - p.gunAmmo);
+      p.gunAmmo += added;
+      world.items = world.items.filter((it) => it.uid !== item.uid);
+      world.stats.itemsFound += 1;
+      world.pendingAudio.push({ type: 'gun_reload', volume: 0.85 });
+      setStatus(world, `Loaded +${added} rounds (${p.gunAmmo}/6).`, 2.4);
+      return true;
+    }
+
     if (item.itemId === 'keypad_code') p.hasSeenCode = true;
 
     if (held) {
       held.floor = item.floor;
       held.x = item.x;
       held.z = item.z;
+      held.hiddenSection = item.hiddenSection;
+      held.yOffset = item.yOffset;
       held.roomId = item.roomId;
       emitNoise(world, item.floor, item.x, item.z, 4.5, 'swap_drop');
     }
 
+    item.yOffset = undefined;
     p.heldItemUid = item.uid;
     world.stats.itemsFound += 1;
     world.pendingAudio.push({ type: 'pickup', volume: 0.7 });
@@ -1169,7 +1552,8 @@ export function tryInteract(world: WorldState): boolean {
   }
 
   if (prompt.kind === 'fixture') {
-    const f = world.fixtures.find((fix) => fix.uid === prompt.targetId);
+    const [uidPart, secPart] = prompt.targetId.split(':');
+    const f = world.fixtures.find((fix) => fix.uid === uidPart);
     if (!f) return false;
 
     if (f.type === 'safe') {
@@ -1230,6 +1614,21 @@ export function tryInteract(world: WorldState): boolean {
     }
 
     if (f.type === 'chest') {
+      if (f.uid === 'chest_gun') {
+        f.opened = true;
+        world.items.forEach((it) => {
+          if (it.hiddenIn === f.uid) {
+            it.hiddenIn = undefined;
+            it.floor = f.floor;
+            it.x = f.x + Math.sin(f.rotationY) * 0.44;
+            it.z = f.z + Math.cos(f.rotationY) * 0.44;
+            it.yOffset = 0.0;
+          }
+        });
+        world.pendingAudio.push({ type: 'lock_open', volume: 0.85 });
+        setStatus(world, 'Gun box opened! Service Revolver revealed.', 3.2);
+        return true;
+      }
       if (held?.itemId !== 'crowbar') {
         world.pendingAudio.push({ type: 'locked_rattle', volume: 0.55 });
         setStatus(world, 'Rusted shut. Needs Iron Crowbar.', 2.4);
@@ -1252,46 +1651,9 @@ export function tryInteract(world: WorldState): boolean {
     }
 
     if (f.type === 'drawer_cabinet') {
-      const trayX = f.x + Math.sin(f.rotationY) * DRAWER_TRAY_OFFSET;
-      const trayZ = f.z + Math.cos(f.rotationY) * DRAWER_TRAY_OFFSET;
-      if (!f.opened) {
-        f.opened = true;
-        let foundItem: WorldItem | null = null;
-        world.items.forEach((it) => {
-          if (it.hiddenIn === f.uid) {
-            it.hiddenIn = undefined;
-            it.floor = f.floor;
-            it.x = trayX;
-            it.z = trayZ;
-            it.roomId = f.roomId;
-            foundItem = it;
-          }
-        });
-        world.pendingAudio.push({ type: 'drawer_open', volume: 0.72 });
-        emitNoise(world, f.floor, f.x, f.z, 9.0, 'drawer_open');
-        if (foundItem) {
-          const meta = ITEM_CATALOG[(foundItem as WorldItem).itemId];
-          setStatus(world, `Opened ${f.label}: ${meta.name} inside.`, 2.4);
-        } else {
-          setStatus(world, `Opened ${f.label} — empty.`, 1.8);
-        }
-        return true;
-      } else {
-        f.opened = false;
-        world.items.forEach((it) => {
-          if (
-            !it.hiddenIn &&
-            it.uid !== p.heldItemUid &&
-            it.floor === f.floor &&
-            Math.hypot(it.x - trayX, it.z - trayZ) < 0.3
-          ) {
-            it.hiddenIn = f.uid;
-          }
-        });
-        world.pendingAudio.push({ type: 'drawer_close', volume: 0.65 });
-        emitNoise(world, f.floor, f.x, f.z, 7.6, 'drawer_close');
-        return true;
-      }
+      const secParsed = secPart !== undefined ? Number(secPart) : getAimedDrawerSection(p);
+      const secIdx = (secParsed === 0 || secParsed === 1 || secParsed === 2 ? secParsed : 0) as 0 | 1 | 2;
+      return toggleDrawerSection(world, f.uid, secIdx);
     }
 
     if (f.type === 'dig_spot') {
@@ -1430,6 +1792,8 @@ export function resumeNextDay(world: WorldState): void {
   world.player.hidingInFixtureUid = null;
   world.player.trappedTimer = 0;
   world.player.trappedInUid = null;
+  world.player.gunFireCooldown = 0;
+  world.player.gunRecoil = 0;
   world.player.crouching = false;
   world.player.stamina = 100;
   world.player.hurtFlash = 0.45;
@@ -1446,6 +1810,7 @@ export function resumeNextDay(world: WorldState): void {
   world.entity.telegraphTimer = 0;
   world.entity.stunTimer = 0;
   world.entity.alertness = 0;
+  world.entity.seesPlayer = false;
 
   world.phase = 'playing';
   if (world.animateCutscenes) {
@@ -1555,6 +1920,7 @@ export function updateEntityAI(world: WorldState, dt: number): void {
     e.mode = 'disabled';
     e.distToPlayer = 99;
     e.alertness = 0;
+    e.seesPlayer = false;
     return;
   }
 
@@ -1564,12 +1930,22 @@ export function updateEntityAI(world: WorldState, dt: number): void {
   e.distToPlayer = Math.hypot(horizDist, dyPlayer * 1.15);
 
   if (e.mode === 'stunned') {
+    const wasLongKill = e.stunTimer > 15;
     e.stunTimer -= dt;
     e.alertness = 0;
+    e.seesPlayer = false;
     e.y = getFloorHeightAt(e.x, e.z, e.floor);
     if (e.stunTimer <= 0) {
-      e.mode = 'search';
+      if (wasLongKill) {
+        e.floor = ENTITY_SPAWN.floor;
+        e.x = ENTITY_SPAWN.x;
+        e.z = ENTITY_SPAWN.z;
+        e.y = floorToY(ENTITY_SPAWN.floor);
+        e.path = [];
+      }
+      e.mode = 'patrol';
       e.modeTimer = 3.2;
+      setStatus(world, 'She is back... listen closely.', 2.8);
     }
     return;
   }
@@ -1594,6 +1970,7 @@ export function updateEntityAI(world: WorldState, dt: number): void {
   }
 
   const spotted = canSeePlayer && inCone;
+  e.seesPlayer = spotted;
 
   if (spotted) {
     if (e.mode !== 'chase' && e.mode !== 'telegraph') {
@@ -1659,6 +2036,8 @@ export function updateEntityAI(world: WorldState, dt: number): void {
     if (e.modeTimer <= 0) {
       e.mode = 'patrol';
       e.path = [];
+      const pan = panFromWorldPos(p.x, p.z, p.angle, e.x, e.z);
+      world.pendingAudio.push({ type: 'granny_laugh', pan, volume: 0.72 });
     }
   } else {
     e.alertness = Math.max(0, e.alertness - dt * 0.35);
@@ -1675,6 +2054,16 @@ export function updateEntityAI(world: WorldState, dt: number): void {
       e.targetX = wp.x;
       e.targetZ = wp.z;
       e.path = findPathBFS(world.floors, e.floor, e.x, e.z, wp.floor, wp.x, wp.z);
+    }
+  }
+
+  // Random eerie Granny laughs while wandering/searching out of sight to unnerve the player
+  if ((e.mode === 'patrol' || e.mode === 'search' || e.mode === 'investigate') && !e.seesPlayer) {
+    e.ambientLaughTimer = (e.ambientLaughTimer ?? 14.0) - dt;
+    if (e.ambientLaughTimer <= 0) {
+      e.ambientLaughTimer = 16.0 + Math.random() * 18.0;
+      const pan = panFromWorldPos(p.x, p.z, p.angle, e.x, e.z);
+      world.pendingAudio.push({ type: 'granny_laugh', pan, volume: e.distToPlayer < 16 ? 0.68 : 0.44 });
     }
   }
 
@@ -1856,6 +2245,8 @@ export function stepSimulation(world: WorldState, input: InputState, rawDt: numb
   p.hurtFlash = Math.max(0, p.hurtFlash - dt * 1.6);
   p.flareFlash = Math.max(0, p.flareFlash - dt * 2.2);
   p.noiseLevel = Math.max(0, p.noiseLevel - dt * 1.25);
+  p.gunFireCooldown = Math.max(0, p.gunFireCooldown - dt);
+  p.gunRecoil = Math.max(0, p.gunRecoil - dt * 4.5);
 
   if (world.lastNoise) {
     world.lastNoise.age += dt;
@@ -1908,7 +2299,7 @@ export function stepSimulation(world: WorldState, input: InputState, rawDt: numb
       p.angle = base + diff;
     }
   }
-  p.pitch = Math.max(-0.55, Math.min(0.55, p.pitch + input.pitchDelta));
+  p.pitch = Math.max(-0.95, Math.min(0.85, p.pitch + input.pitchDelta));
 
   for (const trap of world.bearTraps) {
     if (trap.cooldown > 0) trap.cooldown = Math.max(0, trap.cooldown - dt);
@@ -1928,6 +2319,7 @@ export function stepSimulation(world: WorldState, input: InputState, rawDt: numb
     }
     p.stamina = Math.min(100, p.stamina + dt * 6);
   } else if (!p.hidingInFixtureUid) {
+    resolveStuckPlayer(world);
     const fwd = Math.max(-1, Math.min(1, input.forward));
     const str = Math.max(-1, Math.min(1, input.strafe));
     const mag = Math.hypot(fwd, str);
@@ -1956,6 +2348,7 @@ export function stepSimulation(world: WorldState, input: InputState, rawDt: numb
     p.z = moved.z;
     p.floor = moved.floor;
     p.y = moved.y;
+    resolveStuckPlayer(world);
 
     // Gentle hint when standing player bumps into a crouch-only crawlspace beam
     if (!p.crouching && Math.hypot(moveX, moveZ) > 0.002 && Math.hypot(p.x - prevX, p.z - prevZ) < 0.002) {
@@ -2060,6 +2453,8 @@ export function buildHudSnapshot(world: WorldState): HudSnapshot {
     entityMode: world.entity.mode,
     entityDist: world.entity.distToPlayer,
     entityAlertness: world.entity.alertness,
+    entitySeesPlayer: world.entity.seesPlayer,
+    gunAmmo: world.player.gunAmmo,
     prompt: findNearestInteractable(world),
     statusMessage: world.statusMessage,
     elapsedSeconds: world.stats.elapsedSeconds,
@@ -2072,5 +2467,35 @@ export function buildHudSnapshot(world: WorldState): HudSnapshot {
     eyelidClose: world.cutscene.eyelidClose,
     hitFlash: world.cutscene.hitFlash,
     trapped: world.player.trappedTimer > 0,
+    keypadOpen: world.keypadOpen,
   };
+}
+
+export function submitExitKeypadCode(
+  world: WorldState,
+  enteredCode: string
+): { ok: boolean; message: string } {
+  const clean = enteredCode.replace(/\D/g, '').slice(0, 4);
+  if (world.locks.keypadUnlocked) {
+    world.keypadOpen = false;
+    return { ok: true, message: 'Keypad is already unlocked.' };
+  }
+  if (clean.length !== 4) {
+    return { ok: false, message: 'Enter 4 digits.' };
+  }
+  if (clean === world.exitDoorCode) {
+    world.locks.keypadUnlocked = true;
+    world.stats.locksOpened = countUnlockedLocks(world.locks);
+    world.keypadOpen = false;
+    world.pendingAudio.push({ type: 'keypad_beep', volume: 0.9 });
+    const msg = `Keypad unlocked with ${world.exitDoorCode}!`;
+    setStatus(world, msg, 3.0);
+    return { ok: true, message: msg };
+  }
+  world.pendingAudio.push({ type: 'locked_rattle', volume: 0.85 });
+  const exitFix = world.fixtures.find((fix) => fix.type === 'exit_door');
+  emitNoise(world, GROUND_FLOOR, exitFix?.x ?? EXIT_CENTER_X, exitFix?.z ?? EXIT_DOOR_Z - 0.45, 11.0, 'door_rattle');
+  const msg = 'Wrong code! Keypad buzzed loudly...';
+  setStatus(world, msg, 2.8);
+  return { ok: false, message: msg };
 }

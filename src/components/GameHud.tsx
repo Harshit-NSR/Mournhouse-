@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
+  Crosshair,
   EyeOff,
   Flame,
   Pause,
@@ -61,7 +62,10 @@ export const GameHud: React.FC<GameHudProps> = ({
       ? 1
       : Math.max(0, Math.min(0.85, 1 - hud.entityDist / 7.8));
 
-  const heldIsUtility = hud.heldItem?.id === 'ward_flare' || hud.heldItem?.id === 'battery';
+  const heldIsUtility =
+    hud.heldItem?.id === 'ward_flare' ||
+    hud.heldItem?.id === 'battery' ||
+    hud.heldItem?.id === 'gun';
 
   // Instant zero-latency multi-touch trigger: fires immediately on pointerdown even while joystick thumb is held!
   const instantTouch = (fn: () => void) => ({
@@ -367,14 +371,22 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Quiet contextual target caption when looking straight at an interactable */}
-      {!inCutscene && hud.prompt && (
-        <div className="pointer-events-none fixed left-1/2 top-[56%] z-10 -translate-x-1/2 px-2.5 py-0.5 text-center">
-          <span className="text-[11px] sm:text-xs font-medium tracking-[0.14em] uppercase text-[#f5f0e6]/90 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] whitespace-nowrap">
-            {hud.prompt.label}
-          </span>
-        </div>
-      )}
+      {/* Minimalist contextual prompt ONLY for hiding / getting out / escaping bear trap */}
+      {!inCutscene &&
+        hud.prompt &&
+        (hud.prompt.kind === 'hide' ||
+          hud.prompt.kind === 'unhide' ||
+          (hud.prompt.kind === 'trap' && hud.trapped)) && (
+          <div className="pointer-events-none fixed left-1/2 top-[56%] z-10 -translate-x-1/2 px-2.5 py-0.5 text-center">
+            <span className="text-[11px] sm:text-xs font-medium tracking-[0.16em] uppercase text-[#f5f0e6]/92 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] whitespace-nowrap">
+              {hud.prompt.kind === 'hide'
+                ? 'Hide'
+                : hud.prompt.kind === 'unhide'
+                ? 'Get Out'
+                : 'Pull Free'}
+            </span>
+          </div>
+        )}
 
       {/* BOTTOM LEFT: Frosted circular virtual movement thumbstick with 4 directional chevrons */}
       {!inCutscene && showTouchControls && (
@@ -433,18 +445,29 @@ export const GameHud: React.FC<GameHudProps> = ({
             <button
               type="button"
               tabIndex={-1}
+              data-testid="use-utility-btn"
               {...instantTouch(onUseUtility)}
-              aria-label={`Use ${hud.heldItem?.name ?? 'item'}`}
+              aria-label={
+                hud.heldItem?.id === 'gun'
+                  ? `Shoot ${hud.heldItem.name} (${hud.gunAmmo} of 6 rounds)`
+                  : `Use ${hud.heldItem?.name ?? 'item'}`
+              }
               className="touch-none flex items-center gap-1.5 min-h-[42px] sm:min-h-[46px] [@media(max-height:320px)]:min-h-[34px] px-3.5 rounded-lg border-2 border-[#e8cb8a]/65 bg-black/38 text-[#f2e2b8] hover:bg-black/52 active:scale-95"
             >
-              <Flame className="h-4 w-4" />
-              <span className="text-xs sm:text-sm font-semibold tracking-[0.08em] uppercase">Use</span>
+              {hud.heldItem?.id === 'gun' ? (
+                <Crosshair className="h-4 w-4" />
+              ) : (
+                <Flame className="h-4 w-4" />
+              )}
+              <span className="text-xs sm:text-sm font-semibold tracking-[0.08em] uppercase">
+                {hud.heldItem?.id === 'gun' ? `Shoot ${hud.gunAmmo}/6` : 'Use'}
+              </span>
             </button>
           )}
         </div>
       )}
 
-      {/* BOTTOM RIGHT: Large circular frosted Hand Interact button with subtle sparkle glint */}
+      {/* BOTTOM RIGHT: Circular Hand Interact button — dimmed gray when idle, lit up bright when target in reach */}
       {!inCutscene && (
         <div className="pointer-events-auto fixed right-3 bottom-4 sm:right-5 sm:bottom-6 [@media(max-height:320px)]:bottom-3 z-20">
           <button
@@ -452,21 +475,27 @@ export const GameHud: React.FC<GameHudProps> = ({
             tabIndex={-1}
             data-testid="hand-interact-btn"
             {...instantTouch(onInteract)}
-            aria-label={hud.prompt ? `${hud.prompt.actionText} ${hud.prompt.label}` : 'Interact'}
-            className={`touch-none relative flex h-[74px] w-[74px] sm:h-[88px] sm:w-[88px] [@media(max-height:320px)]:h-14 [@media(max-height:320px)]:w-14 items-center justify-center rounded-full border-2 backdrop-blur-[2px] shadow-[0_2px_16px_rgba(0,0,0,0.5)] transition-all active:scale-90 ${
+            aria-label={
+              hud.prompt && (hud.prompt.kind === 'hide' || hud.prompt.kind === 'unhide')
+                ? hud.prompt.kind === 'hide'
+                  ? 'Hide'
+                  : 'Get Out'
+                : 'Interact'
+            }
+            className={`touch-none relative flex h-[74px] w-[74px] sm:h-[88px] sm:w-[88px] [@media(max-height:320px)]:h-14 [@media(max-height:320px)]:w-14 items-center justify-center rounded-full border-2 backdrop-blur-[2px] transition-all duration-150 active:scale-90 ${
               hud.prompt
-                ? 'border-white/85 bg-white/22 text-white'
-                : 'border-white/45 bg-white/10 text-[#f0ede8]/85 hover:bg-white/16'
+                ? 'border-[#fff7e2] bg-[#fff5dc]/30 text-[#fffdf7] shadow-[0_0_24px_rgba(255,232,175,0.48),0_2px_16px_rgba(0,0,0,0.55)]'
+                : 'border-[#6f7278]/40 bg-[#1a1b1f]/65 text-[#7a7c82]/45 shadow-[0_2px_12px_rgba(0,0,0,0.45)]'
             }`}
           >
             {renderHorrorHandIcon(
               'h-9 w-9 sm:h-11 sm:w-11 [@media(max-height:320px)]:h-7 [@media(max-height:320px)]:w-7 drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] -rotate-12',
               Boolean(hud.prompt)
             )}
-            {/* Reference sparkle glint hugging lower-right rim */}
+            {/* Sparkle glint lights up only when an interactable target is in reach */}
             {renderSparkle(
-              `pointer-events-none absolute -bottom-1.5 -right-1.5 h-6 w-6 sm:h-7 sm:w-7 drop-shadow-[0_1px_5px_rgba(0,0,0,0.85)] transition-opacity ${
-                hud.prompt ? 'text-white opacity-95' : 'text-white/55 opacity-60'
+              `pointer-events-none absolute -bottom-1.5 -right-1.5 h-6 w-6 sm:h-7 sm:w-7 drop-shadow-[0_1px_5px_rgba(0,0,0,0.85)] transition-opacity duration-150 ${
+                hud.prompt ? 'text-[#fff7df] opacity-100' : 'text-[#6e7076] opacity-20'
               }`
             )}
           </button>

@@ -2,5 +2,7 @@
   "name": "Mournhouse",
   "description": "A single-player mansion survival horror game inspired by Granny, built to run smoothly on low-end Android devices with custom difficulty settings, multi-lock escape items, stealth hiding, and atmospheric sound.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

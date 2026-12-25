@@ -31,22 +31,22 @@ import {
   isStair23,
 } from './map';
 import {
+  DualFpHandsRig,
   ExitDoorRig,
   GovernessRig,
-  LeftFlashlightRig,
-  RightHeldRig,
   createBearTrapMesh,
+  createCandleMesh,
   createDecorProp,
+  createDualFpHandsRig,
   createExitDoorLockOverlay,
   createExteriorEscapeBackdrop,
   createFallingCansMesh,
   createFixtureMesh,
   createGovernessModel,
   createItemMesh,
-  createLeftFlashlightHandRig,
-  createRightHeldHandRig,
 } from './models3d';
-import { DRAWER_TRAY_OFFSET } from './rules';
+import { cloneGhostGlb, cloneSconceGlb, getPbrTexturePack } from './glbAssets';
+import { DRAWER_TRAY_OFFSET, getDrawerSections } from './rules';
 import { TextureBundle, buildTextureBundle } from './textures3d';
 import { DarknessLevel, FloorIndex, GRAPHICS_PRESETS, GraphicsQuality, ItemId, WorldState } from './types';
 
@@ -79,6 +79,10 @@ export class MournhouseEngine3D {
   private readonly flashlightTarget: THREE.Object3D;
   private readonly fog: THREE.FogExp2;
   private readonly sconceLights: THREE.PointLight[] = [];
+  private readonly candleLights: THREE.PointLight[] = [];
+  private readonly underBedLight: THREE.PointLight;
+  private readonly candleMeshes = new Map<string, { group: THREE.Group; flame: THREE.Mesh; halo: THREE.Mesh; floor: FloorIndex; x: number; y: number; z: number }>();
+  private readonly _candleDistIdx: Array<{ dist: number; uid: string }> = [];
   private manorEnvMap: THREE.Texture | null = null;
   private baseHemiIntensity = 0.92;
 
@@ -103,20 +107,23 @@ export class MournhouseEngine3D {
   private exteriorBackdrop: THREE.Group | null = null;
   private renderFrameCounter = 0;
 
-  private readonly entityRig: GovernessRig;
+  private entityRig: GovernessRig;
   private exitDoorRig: ExitDoorRig | null = null;
-  private readonly leftFlashlightRig: LeftFlashlightRig;
-  private readonly rightHeldRig: RightHeldRig;
-  private readonly viewModelRoot: THREE.Group;
+  private wallCodeMesh: THREE.Mesh | null = null;
+  private dualFpHandsRig: DualFpHandsRig;
+  private viewModelRoot: THREE.Group;
   private currentViewItemId: ItemId | null = null;
   private currentViewMesh: THREE.Group | null = null;
   private rightHandShowAmt = 0;
   private currentQuality: GraphicsQuality = 'medium';
   private currentDarkness: DarknessLevel = 'moody';
+  private hasUpgradedFullGlbScene = false;
 
   // Zero-GC scratch objects
   private readonly _lookTarget = new THREE.Vector3();
   private readonly _flashPos = new THREE.Vector3();
+  private readonly _beamDir = new THREE.Vector3();
+  private readonly _beamFwdZ = new THREE.Vector3(0, 0, 1);
   private readonly _cutPos = new THREE.Vector3();
   private readonly _camUp = new THREE.Vector3(0, 1, 0);
   private readonly _sconceDistIdx: Array<{ dist: number; idx: number }> = [];
@@ -168,7 +175,7 @@ export class MournhouseEngine3D {
   private entitySmoothInit = false;
   private entityStepPhase = 0;
   private lastRenderSec = 0;
-  private flashlightBaseIntensity = 16.5;
+  private flashlightBaseIntensity = 38.0;
   private viewSwingTimer = 0;
 
   constructor(container: HTMLElement, quality: GraphicsQuality, darkness: DarknessLevel) {
@@ -219,8 +226,8 @@ export class MournhouseEngine3D {
     canvas.addEventListener('webglcontextrestored', this.onContextRestoredBound);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x13171d);
-    this.fog = new THREE.FogExp2(0x13171d, 0.044);
+    this.scene.background = new THREE.Color(0x04060a);
+    this.fog = new THREE.FogExp2(0x04060a, 0.088);
     this.scene.fog = this.fog;
 
     const w = Math.max(1, container.clientWidth || window.innerWidth);
@@ -234,42 +241,49 @@ export class MournhouseEngine3D {
       : Math.min(this.isMobileGpu ? 4 : 8, this.renderer.capabilities.getMaxAnisotropy());
     this.textures = buildTextureBundle(maxAniso);
 
-    // Deep cool modern nocturnal slate-blue fill vs dark wood bounce (Kamla survival horror contrast!)
-    this.hemiLight = new THREE.HemisphereLight(0x7c9ec8, 0x2a2f38, 0.92);
+    // Low eerie nocturnal fill so unlit corners plunge into horror shadow while near geometry stays readable
+    this.hemiLight = new THREE.HemisphereLight(0x3e5270, 0x0b0c10, 0.22);
     this.scene.add(this.hemiLight);
 
-    // Warm golden tungsten-halogen flashlight beam aligned to the permanent left-hand knurled torch!
+    // Focused directional survival-horror torch beam cutting through thick fog!
     const shadowDim = 1024;
-    this.flashlight = new THREE.SpotLight(0xffe1ad, 24.0, 30.0, Math.PI / 4.2, 0.62, 1.06);
+    this.flashlight = new THREE.SpotLight(0xffe5b8, 38.0, 24.0, Math.PI / 7.2, 0.52, 1.26);
     this.flashlight.castShadow = quality === 'high' && !this.isSoftwareGl && !this.isMobileGpu;
     this.flashlight.shadow.mapSize.set(shadowDim, shadowDim);
-    this.flashlight.shadow.camera.near = 0.25;
-    this.flashlight.shadow.camera.far = 18;
+    this.flashlight.shadow.camera.near = 0.22;
+    this.flashlight.shadow.camera.far = 20;
     this.flashlight.shadow.bias = -0.00045;
-    this.flashlight.shadow.normalBias = 0.028;
+    this.flashlight.shadow.normalBias = 0.025;
     this.flashlightTarget = new THREE.Object3D();
-    this.flashlightTarget.position.set(0.05, -0.02, -6);
+    this.flashlightTarget.position.set(0.02, -0.02, -7.5);
     this.camera.add(this.flashlightTarget);
-    // Positioned forward of the left-hand torch bezel so the thumb & barrel are NEVER blown out white!
-    this.flashlight.position.set(-0.14, -0.14, -0.64);
+    // Positioned right ahead of the left-hand torch bezel so fingers & barrel aren't clipped
+    this.flashlight.position.set(-0.15, -0.14, -0.46);
     this.flashlight.target = this.flashlightTarget;
     this.camera.add(this.flashlight);
 
-    // 2) Soft warm-neutral bounce spill halo so hallway wallpaper & floorboards glow warmly around beam
-    this.flashlightSpill = new THREE.SpotLight(0xe4c798, 7.8, 19.0, Math.PI / 1.98, 0.95, 1.28);
+    // Tight near-field bounce around doorway jambs & held right-hand item (never floods whole dark rooms)
+    this.flashlightSpill = new THREE.SpotLight(0xdfc08e, 3.0, 7.2, Math.PI / 3.8, 0.9, 1.65);
     this.flashlightSpill.castShadow = false;
-    this.flashlightSpill.position.set(-0.14, -0.14, -0.64);
+    this.flashlightSpill.position.set(-0.14, -0.13, -0.44);
     this.flashlightSpill.target = this.flashlightTarget;
     this.camera.add(this.flashlightSpill);
 
-    // 3) Soft warm golden volumetric beam tapering cleanly forward (-Z!) from lens bezel (0.048m) down hallway (0.86m)
-    const beamGeo = new THREE.CylinderGeometry(0.048, 0.84, 4.4, 24, 1, true);
-    beamGeo.translate(0, -2.2, 0);
-    beamGeo.rotateX(-Math.PI / 2);
+    // Subtle short-range warm bounce so the hands & gripped torch behind the spotlight cone stay legible
+    const handFill = new THREE.PointLight(0xffdcb0, 0.24, 1.35, 2);
+    handFill.castShadow = false;
+    handFill.position.set(0.0, 0.04, -0.02);
+    this.camera.add(handFill);
+
+    // Dusty volumetric torch beam cone oriented from torch lens (+Z) straight toward crosshair aim!
+    const beamGeo = new THREE.CylinderGeometry(0.036, 0.96, 5.2, 28, 1, true);
+    beamGeo.translate(0, -2.6, 0);
+    beamGeo.rotateX(-Math.PI / 2); // small bezel (vUv.y=1) at z=0, wide flare (vUv.y=0) at z=+5.2
     this.flashlightBeamMat = new THREE.ShaderMaterial({
       uniforms: {
-        uColor: { value: new THREE.Color(0xffdfa1) },
-        uOpacity: { value: 0.24 },
+        uColor: { value: new THREE.Color(0xffe1a8) },
+        uOpacity: { value: 0.21 },
+        uTime: { value: 0 },
       },
       vertexShader: `
         varying vec2 vUv;
@@ -286,13 +300,15 @@ export class MournhouseEngine3D {
       fragmentShader: `
         uniform vec3 uColor;
         uniform float uOpacity;
+        uniform float uTime;
         varying vec2 vUv;
         varying vec3 vNormalView;
         varying vec3 vViewPos;
         void main() {
-          float facing = pow(abs(dot(normalize(vNormalView), normalize(vViewPos))), 1.15);
-          float axial = smoothstep(1.0, 0.92, vUv.y) * smoothstep(0.0, 0.62, vUv.y);
-          float alpha = (0.28 + 0.72 * facing) * axial * uOpacity;
+          float facing = pow(abs(dot(normalize(vNormalView), normalize(vViewPos))), 1.45);
+          float axial = smoothstep(1.0, 0.93, vUv.y) * pow(smoothstep(0.0, 0.78, vUv.y), 1.35);
+          float dust = 0.92 + 0.08 * sin(vUv.y * 14.0 - uTime * 0.9 + vUv.x * 12.56);
+          float alpha = (0.18 + 0.82 * facing) * axial * dust * uOpacity;
           gl_FragColor = vec4(uColor * alpha, alpha);
         }
       `,
@@ -302,33 +318,38 @@ export class MournhouseEngine3D {
       side: THREE.DoubleSide,
     });
     this.flashlightBeamMesh = new THREE.Mesh(beamGeo, this.flashlightBeamMat);
-    this.flashlightBeamMesh.position.set(-0.16, -0.15, -0.6);
-    this.flashlightBeamMesh.rotation.set(0.14, -0.44, -0.18);
+    this.flashlightBeamMesh.position.set(-0.18, -0.15, -0.52);
     this.camera.add(this.flashlightBeamMesh);
 
-    // Dynamic warm tungsten flickering PointLight(s) that follow nearest sconces on High hardware GPUs
-    const maxSconceLights = this.isMobileGpu ? 1 : 2;
+    // Warm flickering tungsten sconce PointLights for atmospheric intersections
+    const maxSconceLights = this.isMobileGpu ? 2 : 3;
     for (let i = 0; i < maxSconceLights; i++) {
-      const pl = new THREE.PointLight(0xffb464, 0, 9.5, 1.65);
+      const pl = new THREE.PointLight(0xffb466, 0, 9.5, 1.45);
       pl.visible = false;
       this.scene.add(pl);
       this.sconceLights.push(pl);
     }
 
-    // Left-hand permanent flashlight rig (knit sleeve + sculpted hand + knurled weathered steel torch!)
-    this.leftFlashlightRig = createLeftFlashlightHandRig();
-    this.leftFlashlightRig.root.position.set(-0.23, -0.19, -0.49);
-    this.leftFlashlightRig.root.scale.setScalar(1.02);
-    this.camera.add(this.leftFlashlightRig.root);
+    // Dynamic warm flickering PointLights dedicated to lit mansion candles!
+    const maxCandleLights = this.isMobileGpu ? 3 : 5;
+    for (let i = 0; i < maxCandleLights; i++) {
+      const cl = new THREE.PointLight(0xffb862, 0, 13.5, 1.18);
+      cl.visible = false;
+      this.scene.add(cl);
+      this.candleLights.push(cl);
+    }
 
-    // Right-hand held item rig (dark jacket sleeve + sculpted hand pinching currently equipped key/tool!)
-    this.rightHeldRig = createRightHeldHandRig();
-    this.rightHeldRig.root.position.set(0.28, -0.56, -0.44);
-    this.rightHeldRig.root.scale.setScalar(1.04);
-    this.camera.add(this.rightHeldRig.root);
+    // Clear eye-adaptation bounce light activated while hiding so room & doorway remain clearly readable
+    this.underBedLight = new THREE.PointLight(0xb8c8e2, 0, 14.0, 0.95);
+    this.underBedLight.visible = false;
+    this.scene.add(this.underBedLight);
 
-    // Item mount lives right between right hand thumb & index finger pinch
-    this.viewModelRoot = this.rightHeldRig.itemMount;
+    // Dual first-person rigged hands (synced GLB hands when loaded, sculpted procedural fallback otherwise)
+    this.dualFpHandsRig = createDualFpHandsRig();
+    this.camera.add(this.dualFpHandsRig.root);
+
+    // Item mount sits inside the right rigged hand grip
+    this.viewModelRoot = this.dualFpHandsRig.itemMount;
 
     this.floorArch.forEach((g) => this.archGroup.add(g));
     this.archGroup.add(this.sharedArchGroup);
@@ -352,13 +373,13 @@ export class MournhouseEngine3D {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0x0f1318);
+    envScene.background = new THREE.Color(0x05070b);
 
-    // Cool moonlight overhead panels + warm candle-sconce accent reflections for moody modern horror sheen
+    // Subtle gothic reflections so dark rooms stay dark while wet wood/iron keep subtle glint
     const panelGeo = new THREE.PlaneGeometry(6, 6);
     const moonPanel = new THREE.Mesh(
       panelGeo,
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.75, 0.95, 1.35), side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.22, 0.3, 0.46), side: THREE.DoubleSide })
     );
     moonPanel.position.set(0, 8, -4);
     moonPanel.rotation.x = Math.PI / 2;
@@ -366,21 +387,21 @@ export class MournhouseEngine3D {
 
     const warmPanel = new THREE.Mesh(
       new THREE.SphereGeometry(1.6, 8, 8),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 0.88, 0.44) })
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.42, 0.24, 0.12) })
     );
     warmPanel.position.set(7, 2.5, 4);
     envScene.add(warmPanel);
 
     const warmPanel2 = new THREE.Mesh(
       new THREE.SphereGeometry(1.2, 8, 8),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(1.15, 0.72, 0.36) })
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.32, 0.18, 0.09) })
     );
     warmPanel2.position.set(-7, 2.2, -5);
     envScene.add(warmPanel2);
 
     const floorBounce = new THREE.Mesh(
       new THREE.PlaneGeometry(24, 24),
-      new THREE.MeshBasicMaterial({ color: 0x3b3025, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: 0x120e0b, side: THREE.DoubleSide })
     );
     floorBounce.position.y = -4;
     floorBounce.rotation.x = -Math.PI / 2;
@@ -393,8 +414,8 @@ export class MournhouseEngine3D {
 
   private updateQualityFlags(): void {
     const useShadows = this.currentQuality === 'high' && !this.isSoftwareGl && !this.isMobileGpu;
-    const useSconceLights = this.currentQuality === 'high' && !this.isSoftwareGl;
-    const useEnv = this.currentQuality !== 'low' && !this.isSoftwareGl;
+    const useSconceLights = this.currentQuality !== 'low';
+    const useEnv = this.currentQuality !== 'low';
     this.renderer.shadowMap.enabled = useShadows;
     this.flashlight.castShadow = useShadows;
     this.sconceLights.forEach((l) => {
@@ -410,7 +431,7 @@ export class MournhouseEngine3D {
   }
 
   private buildDustMotes(): void {
-    const count = this.currentQuality === 'low' ? 40 : 80;
+    const count = this.currentQuality === 'low' ? 50 : 120;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
       positions[i * 3] = (Math.random() - 0.5) * 14;
@@ -421,12 +442,12 @@ export class MournhouseEngine3D {
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     const mat = new THREE.PointsMaterial({
       map: this.textures.dustMote,
-      size: 0.14,
+      size: 0.095,
       transparent: true,
-      opacity: 0.44,
+      opacity: 0.42,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
-      color: 0xf0d6a8,
+      color: 0xeed4a6,
     });
     this.dustPoints = new THREE.Points(geo, mat);
     this.dustPoints.frustumCulled = false;
@@ -435,6 +456,27 @@ export class MournhouseEngine3D {
 
   public getCanvas(): HTMLCanvasElement {
     return this.renderer.domElement;
+  }
+
+  public refreshGlbAssets(): void {
+    if (this.disposed) return;
+    if (!this.entityRig.usesGlbGhost && cloneGhostGlb()) {
+      const prevRoot = this.entityRig.root;
+      const nextRig = createGovernessModel(this.textures);
+      if (nextRig.usesGlbGhost) {
+        nextRig.root.position.copy(prevRoot.position);
+        nextRig.root.rotation.copy(prevRoot.rotation);
+        nextRig.root.visible = prevRoot.visible;
+        this.dynamicGroup.remove(prevRoot);
+        this.dynamicGroup.add(nextRig.root);
+        this.entityRig = nextRig;
+      }
+    }
+
+    if (!this.hasUpgradedFullGlbScene && this.cachedWorld && getPbrTexturePack().peelingWall) {
+      this.hasUpgradedFullGlbScene = true;
+      this.syncWorld(this.cachedWorld);
+    }
   }
 
   public applyQuality(quality: GraphicsQuality): void {
@@ -452,29 +494,29 @@ export class MournhouseEngine3D {
 
   public applyDarkness(darkness: DarknessLevel): void {
     this.currentDarkness = darkness;
-    const lowBonus = this.currentQuality === 'low' ? 0.18 : 0;
+    const lowBonus = this.currentQuality === 'low' ? 0.14 : 0;
     if (darkness === 'bright') {
-      this.baseHemiIntensity = 1.55 + lowBonus;
-      this.flashlightBaseIntensity = 25.0;
-      this.fog.density = 0.022;
-      this.fog.color.setHex(0x131922);
-      this.scene.background = new THREE.Color(0x131922);
-      this.renderer.toneMappingExposure = 1.32;
+      this.baseHemiIntensity = 0.90 + lowBonus;
+      this.flashlightBaseIntensity = 42.0;
+      this.fog.density = 0.036;
+      this.fog.color.setHex(0x121824);
+      this.scene.background = new THREE.Color(0x121824);
+      this.renderer.toneMappingExposure = 1.38;
     } else if (darkness === 'pitch') {
-      this.baseHemiIntensity = 0.42 + lowBonus;
-      this.flashlightBaseIntensity = 19.0;
-      this.fog.density = 0.058;
-      this.fog.color.setHex(0x05070c);
-      this.scene.background = new THREE.Color(0x05070c);
-      this.renderer.toneMappingExposure = 1.1;
+      this.baseHemiIntensity = 0.28 + lowBonus;
+      this.flashlightBaseIntensity = 44.0;
+      this.fog.density = 0.072;
+      this.fog.color.setHex(0x06080d);
+      this.scene.background = new THREE.Color(0x06080d);
+      this.renderer.toneMappingExposure = 1.14;
     } else {
-      // Moody modern Kamla survival horror: rich slate-blue shadow depth + crisp white LED hotspot
-      this.baseHemiIntensity = 0.92 + lowBonus;
-      this.flashlightBaseIntensity = 22.0;
-      this.fog.density = 0.038;
-      this.fog.color.setHex(0x080b12);
-      this.scene.background = new THREE.Color(0x080b12);
-      this.renderer.toneMappingExposure = 1.24;
+      // Balanced moody horror: clearly readable 4K PBR details & rooms while preserving dramatic torch shadows
+      this.baseHemiIntensity = 0.56 + lowBonus;
+      this.flashlightBaseIntensity = 46.0;
+      this.fog.density = 0.056;
+      this.fog.color.setHex(0x0c1118);
+      this.scene.background = new THREE.Color(0x0c1118);
+      this.renderer.toneMappingExposure = 1.28;
     }
     this.hemiLight.intensity = this.baseHemiIntensity;
   }
@@ -522,6 +564,7 @@ export class MournhouseEngine3D {
     this.fixtureMeshes.clear();
     this.trapMeshes.clear();
     this.bearTrapMeshes.clear();
+    this.candleMeshes.clear();
     this.hangingWires.length = 0;
     this.sconceBulbMeshes.length = 0;
     this.clockPendulums.length = 0;
@@ -531,6 +574,8 @@ export class MournhouseEngine3D {
     this.buildItems(world);
     this.buildNoiseTraps(world);
     this.buildBearTraps(world);
+    this.buildCandles(world);
+    this.buildWallCodeClue(world);
     this.exteriorBackdrop = createExteriorEscapeBackdrop(CELL_SIZE, EXIT_CENTER_X * CELL_SIZE, MAP_HEIGHT);
     this.floorArch[GROUND_FLOOR].add(this.exteriorBackdrop);
     this.applyDarkness(world.settings.darkness);
@@ -545,28 +590,97 @@ export class MournhouseEngine3D {
   }
 
   private wallMaterial(tile: number): THREE.Material {
-    const usePbr = this.currentQuality !== 'low' && !this.isSoftwareGl;
-    const mk = (map: THREE.CanvasTexture, bump: THREE.CanvasTexture | null, bumpScale: number, rough: number) =>
+    const usePbr = this.currentQuality !== 'low';
+    const pbr = getPbrTexturePack();
+    const mk = (
+      map: THREE.Texture,
+      normalMap: THREE.Texture | null,
+      roughnessMap: THREE.Texture | null,
+      normalScale = 1.45,
+      roughness = 1.0,
+      color?: number
+    ) =>
       usePbr
-        ? new THREE.MeshStandardMaterial({ map, bumpMap: bump, bumpScale, roughness: rough, envMapIntensity: 0.72 })
-        : new THREE.MeshLambertMaterial({ map });
+        ? new THREE.MeshStandardMaterial({
+            map,
+            ...(color !== undefined ? { color } : {}),
+            normalMap,
+            normalScale: new THREE.Vector2(normalScale, normalScale),
+            roughnessMap,
+            roughness: roughnessMap ? 1.0 : roughness,
+            envMapIntensity: 0.24,
+          })
+        : new THREE.MeshLambertMaterial({ map, ...(color !== undefined ? { color } : {}) });
     switch (tile) {
       case 2:
-        return mk(this.textures.mahogany, this.textures.mahoganyBump, 0.028, 0.88);
+        return mk(
+          this.textures.mahogany,
+          this.textures.mahoganyNormal,
+          this.textures.mahoganyRoughness,
+          1.45,
+          0.86
+        );
       case 3:
-        return mk(this.textures.plasterWall, this.textures.plasterBump, 0.04, 0.92);
+        return mk(
+          pbr.peelingWall?.color ?? this.textures.plasterWall,
+          pbr.peelingWall?.normal ?? this.textures.plasterNormal,
+          pbr.peelingWall?.roughness ?? this.textures.plasterRoughness,
+          1.55,
+          0.92,
+          pbr.peelingWall ? 0x6f7774 : undefined
+        );
       case 4:
-        return mk(this.textures.stoneWall, this.textures.stoneBump, 0.05, 0.95);
+        return mk(
+          this.textures.stoneWall,
+          this.textures.stoneNormal,
+          this.textures.stoneRoughness,
+          1.75,
+          0.95
+        );
       case 5:
-        return mk(this.textures.atticWood, this.textures.atticBump, 0.036, 0.94);
+        return mk(
+          pbr.oldBoards?.color ?? pbr.planks?.color ?? this.textures.atticWood,
+          pbr.oldBoards?.normal ?? pbr.planks?.normal ?? this.textures.atticNormal,
+          pbr.oldBoards?.roughness ?? pbr.planks?.roughness ?? this.textures.atticRoughness,
+          1.5,
+          0.94,
+          pbr.oldBoards ? 0x7c7266 : pbr.planks ? 0x6f5d4c : undefined
+        );
       case 6:
-        return mk(this.textures.frontDoorWood, null, 0, 0.82);
+        return mk(
+          pbr.seamlessWood?.color ?? this.textures.frontDoorWood,
+          pbr.seamlessWood?.normal ?? this.textures.doorNormal,
+          pbr.seamlessWood?.roughness ?? this.textures.doorRoughness,
+          1.25,
+          0.82,
+          pbr.seamlessWood ? 0x5d4736 : undefined
+        );
       case 8:
-        return mk(this.textures.floralWall, this.textures.floralBump, 0.034, 0.94);
+        return mk(
+          pbr.peelingWall?.color ?? this.textures.floralWall,
+          pbr.peelingWall?.normal ?? this.textures.floralNormal,
+          pbr.peelingWall?.roughness ?? this.textures.floralRoughness,
+          1.5,
+          0.94,
+          pbr.peelingWall ? 0x916e6b : undefined
+        );
       case 9:
-        return mk(this.textures.bookshelf, this.textures.bookshelfBump, 0.045, 0.86);
+        return mk(
+          this.textures.bookshelf,
+          this.textures.bookshelfNormal,
+          this.textures.bookshelfRoughness,
+          1.55,
+          0.86
+        );
       default:
-        return mk(this.textures.wallpaper, this.textures.wallpaperBump, 0.038, 0.94);
+        return mk(
+          pbr.peelingWall?.color ?? this.textures.wallpaper,
+          pbr.peelingWall?.normal ?? this.textures.wallpaperNormal,
+          pbr.peelingWall?.roughness ?? this.textures.wallpaperRoughness,
+          1.55,
+          0.94,
+          pbr.peelingWall ? 0xa49f92 : undefined
+        );
     }
   }
 
@@ -579,7 +693,7 @@ export class MournhouseEngine3D {
     shaftH: number,
     rotY: number,
     rotZ: number,
-    opacity = 0.3
+    opacity = 0.12
   ): void {
     const targetGroup = this.floorArch[floor];
     const mat = new THREE.MeshBasicMaterial({
@@ -589,20 +703,20 @@ export class MournhouseEngine3D {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
-      color: 0xaec9e6,
+      color: 0x7ea2ca,
     });
     const m = new THREE.Mesh(new THREE.PlaneGeometry(shaftW, shaftH), mat);
     m.position.set(x, floorY + shaftH * 0.42, z);
     m.rotation.set(0, rotY, rotZ);
     targetGroup.add(m);
 
-    // Fake-GI cool moonlight pool decal directly on the floorboards beneath the shaft!
+    // Subtle cool moonlight pool decal on the floorboards beneath the shaft
     const pool = new THREE.Mesh(
-      new THREE.PlaneGeometry(shaftW * 1.45, shaftW * 1.25),
+      new THREE.PlaneGeometry(shaftW * 1.35, shaftW * 1.15),
       new THREE.MeshBasicMaterial({
         map: this.textures.lightPoolMoon,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.22,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
         polygonOffset: true,
@@ -617,15 +731,18 @@ export class MournhouseEngine3D {
   private buildMansionArchitecture(world: WorldState): void {
     const cs = CELL_SIZE;
     const fh = FLOOR_HEIGHT;
-    const usePbr = this.currentQuality !== 'low' && !this.isSoftwareGl;
-    const useShadows = this.currentQuality === 'high' && !this.isSoftwareGl;
+    const usePbr = this.currentQuality !== 'low';
+    const useShadows = this.currentQuality === 'high' && !this.isSoftwareGl && !this.isMobileGpu;
+    const pbr = getPbrTexturePack();
     const mkArch = (opts: {
-      map?: THREE.CanvasTexture;
+      map?: THREE.Texture | null;
       color?: number;
-      bump?: THREE.CanvasTexture;
+      bump?: THREE.Texture | null;
       bumpScale?: number;
+      normalMap?: THREE.Texture | null;
+      normalScale?: number;
       roughness?: number;
-      roughnessMap?: THREE.CanvasTexture;
+      roughnessMap?: THREE.Texture | null;
       metalness?: number;
       envMapIntensity?: number;
       side?: THREE.Side;
@@ -636,10 +753,12 @@ export class MournhouseEngine3D {
             ...(opts.color !== undefined ? { color: opts.color } : {}),
             bumpMap: opts.bump ?? null,
             bumpScale: opts.bumpScale ?? 0.025,
+            normalMap: opts.normalMap ?? null,
+            normalScale: new THREE.Vector2(opts.normalScale ?? 1.25, opts.normalScale ?? 1.25),
             roughnessMap: opts.roughnessMap ?? null,
             roughness: opts.roughness ?? 0.9,
             metalness: opts.metalness ?? 0.02,
-            envMapIntensity: opts.envMapIntensity ?? 0.85,
+            envMapIntensity: Math.min(0.28, opts.envMapIntensity ?? 0.26),
             side: opts.side ?? THREE.FrontSide,
           })
         : new THREE.MeshLambertMaterial({
@@ -660,23 +779,96 @@ export class MournhouseEngine3D {
     };
 
     const woodFloorMat = mkArch({
-      map: this.textures.floorWood,
-      bump: this.textures.floorWoodBump,
+      color: pbr.seamlessWood ? 0x7a6552 : pbr.planks ? 0x6c5e52 : undefined,
+      map: pbr.seamlessWood?.color ?? pbr.planks?.color ?? this.textures.floorWood,
+      normalMap: pbr.seamlessWood?.normal ?? pbr.planks?.normal ?? null,
+      normalScale: 1.4,
+      bump: pbr.seamlessWood || pbr.planks ? null : this.textures.floorWoodBump,
       bumpScale: 0.036,
-      roughnessMap: this.textures.floorWoodRoughness,
+      roughnessMap: pbr.seamlessWood?.roughness ?? pbr.planks?.roughness ?? this.textures.floorWoodRoughness,
       roughness: 1.0,
-      envMapIntensity: 1.15,
+      envMapIntensity: pbr.seamlessWood || pbr.planks ? 0.85 : 1.0,
+    });
+    const atticWoodFloorMat = mkArch({
+      color: pbr.oldBoards ? 0x746b60 : 0x5c5044,
+      map: pbr.oldBoards?.color ?? pbr.planks?.color ?? this.textures.atticWood,
+      normalMap: pbr.oldBoards?.normal ?? pbr.planks?.normal ?? this.textures.atticNormal,
+      normalScale: 1.45,
+      roughnessMap: pbr.oldBoards?.roughness ?? pbr.planks?.roughness ?? this.textures.atticRoughness,
+      roughness: 1.0,
+      envMapIntensity: 0.65,
     });
     const carpetMat = mkArch({ map: this.textures.floorCarpet, roughness: 0.98, envMapIntensity: 0.35 });
-    const tileFloorMat = mkArch({ map: this.textures.floorTile, roughness: 0.34, metalness: 0.06, envMapIntensity: 1.25 });
-    const stoneFloorMat = mkArch({ map: this.textures.floorStone, roughness: 0.88, envMapIntensity: 0.65 });
-    const dirtFloorMat = mkArch({ map: this.textures.floorDirt, roughness: 0.98, envMapIntensity: 0.28 });
-    const ceilMat = mkArch({ map: this.textures.ceilingPlaster, roughness: 0.98, side: THREE.DoubleSide });
-    const railWoodMat = mkArch({ color: 0x4b3d31, roughness: 0.54, envMapIntensity: 0.9 });
-    const frameTrimMat = mkArch({ color: 0x2f231a, roughness: 0.62, envMapIntensity: 0.85 });
-    const weatheredDoorMat = mkArch({ map: this.textures.doorWood, bump: this.textures.doorWoodBump, bumpScale: 0.038, roughness: 0.72, envMapIntensity: 0.95 });
-    const cellarDoorMat = mkArch({ map: this.textures.cellarDoorWood, roughness: 0.86 });
-    const secretBookMat = mkArch({ map: this.textures.bookshelf, bump: this.textures.bookshelfBump, bumpScale: 0.045, roughness: 0.86 });
+    const tileFloorMat = mkArch({
+      map: this.textures.floorTile,
+      normalMap: this.textures.tileNormal,
+      normalScale: 1.1,
+      roughnessMap: this.textures.tileRoughness,
+      roughness: 1.0,
+      metalness: 0.06,
+      envMapIntensity: 1.1,
+    });
+    const stoneFloorMat = mkArch({
+      map: this.textures.floorStone,
+      normalMap: this.textures.stoneNormal,
+      normalScale: 1.5,
+      roughnessMap: this.textures.stoneRoughness,
+      roughness: 1.0,
+      envMapIntensity: 0.6,
+    });
+    const dirtFloorMat = mkArch({
+      color: pbr.courtyardDirt ? 0x90877c : undefined,
+      map: pbr.courtyardDirt?.color ?? this.textures.floorDirt,
+      normalMap: pbr.courtyardDirt?.normal ?? null,
+      normalScale: 1.65,
+      roughnessMap: pbr.courtyardDirt?.roughness ?? null,
+      roughness: 1.0,
+      envMapIntensity: 0.28,
+    });
+    const ceilMat = mkArch({
+      map: this.textures.ceilingPlaster,
+      normalMap: this.textures.ceilingNormal,
+      normalScale: 1.15,
+      roughness: 0.96,
+      side: THREE.DoubleSide,
+    });
+    const railWoodMat = mkArch({
+      color: 0x4b3d31,
+      map: pbr.oakVeneerCol ?? this.textures.mahogany,
+      normalMap: pbr.planks?.normal ?? this.textures.mahoganyNormal,
+      normalScale: 1.1,
+      roughness: 0.56,
+      envMapIntensity: 0.82,
+    });
+    const frameTrimMat = mkArch({
+      color: 0x2f231a,
+      normalMap: this.textures.mahoganyNormal,
+      normalScale: 1.0,
+      roughness: 0.64,
+      envMapIntensity: 0.78,
+    });
+    const weatheredDoorMat = mkArch({
+      color: pbr.seamlessWood ? 0x68503c : undefined,
+      map: pbr.seamlessWood?.color ?? this.textures.doorWood,
+      normalMap: pbr.seamlessWood?.normal ?? this.textures.doorNormal,
+      normalScale: 1.35,
+      roughnessMap: pbr.seamlessWood?.roughness ?? this.textures.doorRoughness,
+      roughness: 1.0,
+      envMapIntensity: 0.88,
+    });
+    const cellarDoorMat = mkArch({
+      map: this.textures.cellarDoorWood,
+      normalMap: this.textures.doorNormal,
+      normalScale: 1.3,
+      roughness: 0.86,
+    });
+    const secretBookMat = mkArch({
+      map: this.textures.bookshelf,
+      normalMap: this.textures.bookshelfNormal,
+      normalScale: 1.4,
+      roughnessMap: this.textures.bookshelfRoughness,
+      roughness: 1.0,
+    });
 
     const pickFloorMat = (f: FloorIndex, x: number, z: number) => {
       const room = world.rooms.find(
@@ -694,6 +886,7 @@ export class MournhouseEngine3D {
       if (theme === 'stone') return stoneFloorMat;
       if (theme === 'dirt') return dirtFloorMat;
       if (theme === 'carpet') return carpetMat;
+      if (f === ATTIC_FLOOR) return atticWoodFloorMat;
       return woodFloorMat;
     };
 
@@ -897,18 +1090,20 @@ export class MournhouseEngine3D {
       }
 
       const tunnelWoodMat = mkArch({
-        map: this.textures.atticWood,
-        bump: this.textures.atticBump,
-        bumpScale: 0.036,
-        color: 0x5c4a3a,
-        roughness: 0.92,
+        map: pbr.oldBoards?.color ?? pbr.planks?.color ?? this.textures.atticWood,
+        normalMap: pbr.oldBoards?.normal ?? pbr.planks?.normal ?? this.textures.atticNormal,
+        normalScale: 1.35,
+        roughnessMap: pbr.oldBoards?.roughness ?? pbr.planks?.roughness ?? this.textures.atticRoughness,
+        color: 0x6a5f54,
+        roughness: 1.0,
       });
       const tunnelFloorMat = mkArch({
-        map: this.textures.atticWood,
-        bump: this.textures.atticBump,
-        bumpScale: 0.03,
-        color: 0x4b3b2e,
-        roughness: 0.94,
+        map: pbr.oldBoards?.color ?? pbr.planks?.color ?? this.textures.atticWood,
+        normalMap: pbr.oldBoards?.normal ?? pbr.planks?.normal ?? this.textures.atticNormal,
+        normalScale: 1.25,
+        roughnessMap: pbr.oldBoards?.roughness ?? pbr.planks?.roughness ?? this.textures.atticRoughness,
+        color: 0x595046,
+        roughness: 1.0,
       });
       tunnelFloorMat.polygonOffset = true;
       tunnelFloorMat.polygonOffsetFactor = -2;
@@ -1174,26 +1369,68 @@ export class MournhouseEngine3D {
       }
       pivot.rotation.y = baseRotY;
 
-      const leaf = new THREE.Mesh(doorGeo, d.isCellarDoor ? cellarDoorMat : weatheredDoorMat);
+      // Precision-fitted PBR paneled wood door leaf anchored flush inside the jamb with 3 forged iron hinges at x = 0
+      const doorLeafMat = d.isCellarDoor ? cellarDoorMat : weatheredDoorMat;
+      const leaf = new THREE.Mesh(doorGeo, doorLeafMat);
       leaf.position.set(doorW * 0.5, doorH * 0.5, 0);
       leaf.castShadow = useShadows;
       leaf.receiveShadow = useShadows;
       pivot.add(leaf);
 
-      const handle = new THREE.Mesh(handleGeo, brassMat);
-      handle.position.set(doorW - 0.16, 1.0, 0.085);
-      pivot.add(handle);
-      const handle2 = handle.clone();
-      handle2.position.z = -0.085;
-      pivot.add(handle2);
+      // Raised stiles, rails, and recessed decorative panels on both sides of the door leaf
+      const trimMat = new THREE.MeshStandardMaterial({
+        color: d.isCellarDoor ? 0x2a1f18 : 0x3b2c22,
+        roughness: 0.88,
+        metalness: 0.04,
+      });
+      const ironMat = new THREE.MeshStandardMaterial({ color: 0x222428, metalness: 0.82, roughness: 0.42 });
+
+      const panelGeoUpper = new THREE.BoxGeometry(doorW - 0.34, 0.72, 0.025);
+      const panelGeoLower = new THREE.BoxGeometry(doorW - 0.34, 0.64, 0.025);
+      const centerRail = new THREE.Mesh(new THREE.BoxGeometry(doorW - 0.04, 0.14, 0.135), trimMat);
+      centerRail.position.set(doorW * 0.5, 1.06, 0);
+      const bottomKick = new THREE.Mesh(new THREE.BoxGeometry(doorW - 0.04, 0.18, 0.135), trimMat);
+      bottomKick.position.set(doorW * 0.5, 0.09, 0);
+      const topRail = new THREE.Mesh(new THREE.BoxGeometry(doorW - 0.04, 0.16, 0.135), trimMat);
+      topRail.position.set(doorW * 0.5, doorH - 0.08, 0);
+      pivot.add(centerRail, bottomKick, topRail);
+
+      for (const sideZ of [-0.056, 0.056]) {
+        const upPanel = new THREE.Mesh(panelGeoUpper, trimMat);
+        upPanel.position.set(doorW * 0.5, 1.62, sideZ);
+        const lowPanel = new THREE.Mesh(panelGeoLower, trimMat);
+        lowPanel.position.set(doorW * 0.5, 0.58, sideZ);
+        pivot.add(upPanel, lowPanel);
+      }
+
+      // 3 forged iron hinge knuckles flush along the jamb hinge pin (x = 0)
+      const hingeGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.11, 8);
+      const strapGeo = new THREE.BoxGeometry(0.22, 0.048, 0.138);
+      for (const hy of [0.34, 1.08, 1.84]) {
+        const knuckle = new THREE.Mesh(hingeGeo, ironMat);
+        knuckle.position.set(0.012, hy, 0);
+        const strap = new THREE.Mesh(strapGeo, ironMat);
+        strap.position.set(0.11, hy, 0);
+        pivot.add(knuckle, strap);
+      }
+
+      // Brass mortise backplates and lever handles on both faces
+      const plateGeo = new THREE.BoxGeometry(0.075, 0.22, 0.018);
+      const leverGeo = new THREE.BoxGeometry(0.12, 0.024, 0.028);
+      for (const sideZ of [-1, 1]) {
+        const plate = new THREE.Mesh(plateGeo, brassMat);
+        plate.position.set(doorW - 0.14, 1.02, sideZ * 0.068);
+        const knob = new THREE.Mesh(handleGeo, brassMat);
+        knob.position.set(doorW - 0.14, 1.04, sideZ * 0.095);
+        const lever = new THREE.Mesh(leverGeo, brassMat);
+        lever.position.set(doorW - 0.19, 1.04, sideZ * 0.105);
+        pivot.add(plate, knob, lever);
+      }
 
       if (d.isCellarDoor) {
-        const ironStrap = new THREE.Mesh(
-          new THREE.BoxGeometry(0.16, 0.2, 0.08),
-          new THREE.MeshStandardMaterial({ color: 0x363a40, metalness: 0.8, roughness: 0.4 })
-        );
-        ironStrap.position.set(doorW - 0.22, 1.24, 0.095);
-        pivot.add(ironStrap);
+        const ironLock = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.2, 0.14), ironMat);
+        ironLock.position.set(doorW - 0.22, 1.24, 0.0);
+        pivot.add(ironLock);
       }
 
       this.floorArch[df].add(pivot);
@@ -1247,8 +1484,11 @@ export class MournhouseEngine3D {
       { xStart: STAIR23_X1, xEnd: STAIR23_X2, lowerFloor: 2 },
     ];
     const treadMat = new THREE.MeshStandardMaterial({
-      map: this.textures.floorWood,
-      roughness: 0.9,
+      map: pbr.planks?.color ?? this.textures.floorWood,
+      normalMap: pbr.planks?.normal ?? null,
+      roughnessMap: pbr.planks?.roughness ?? null,
+      color: pbr.planks ? 0x685a4c : 0xffffff,
+      roughness: 0.95,
     });
     const balusterTransforms: THREE.Matrix4[] = [];
     const balusterGeo = new THREE.CylinderGeometry(0.032, 0.038, 0.96, 6);
@@ -1315,28 +1555,32 @@ export class MournhouseEngine3D {
       this.archGroup.add(treadIM2);
     }
 
-    // Upper Floor Balcony Railing around Atrium cutout (7..8, 8..9) — North edge stays open for STAIR12 top landing
+    // Upper Floor Balcony Railing + Floor 1 Basement Pit Guardrails matching stairwell colliders 1:1
     const upperY = floorToY(UPPER_FLOOR);
-    const addBalconyEdge = (x1: number, z1: number, x2: number, z2: number) => {
+    const groundY = floorToY(GROUND_FLOOR);
+    const addRailEdge = (baseY: number, x1: number, z1: number, x2: number, z2: number) => {
       const len = Math.hypot((x2 - x1) * cs, (z2 - z1) * cs);
       const cx = ((x1 + x2) / 2) * cs;
       const cz = ((z1 + z2) / 2) * cs;
       const topBar = new THREE.Mesh(new THREE.BoxGeometry(len, 0.1, 0.14), railWoodMat);
-      topBar.position.set(cx, upperY + 0.96, cz);
+      topBar.position.set(cx, baseY + 0.96, cz);
       if (Math.abs(z2 - z1) > Math.abs(x2 - x1)) topBar.rotation.y = Math.PI / 2;
       this.archGroup.add(topBar);
       for (let i = 0; i <= 6; i++) {
         const t = i / 6;
-        dummy.position.set((x1 + (x2 - x1) * t) * cs, upperY + 0.48, (z1 + (z2 - z1) * t) * cs);
+        dummy.position.set((x1 + (x2 - x1) * t) * cs, baseY + 0.48, (z1 + (z2 - z1) * t) * cs);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         balusterTransforms.push(dummy.matrix.clone());
       }
     };
-    addBalconyEdge(ATRIUM_BOUNDS.x1 + 0.02, ATRIUM_BOUNDS.z2 + 0.98, ATRIUM_BOUNDS.x2 + 0.98, ATRIUM_BOUNDS.z2 + 0.98);
-    addBalconyEdge(ATRIUM_BOUNDS.x1 + 0.02, ATRIUM_BOUNDS.z1 + 0.02, ATRIUM_BOUNDS.x1 + 0.02, ATRIUM_BOUNDS.z2 + 0.98);
-    addBalconyEdge(ATRIUM_BOUNDS.x2 + 0.98, ATRIUM_BOUNDS.z1 + 0.02, ATRIUM_BOUNDS.x2 + 0.98, ATRIUM_BOUNDS.z2 + 0.98);
+    addRailEdge(upperY, ATRIUM_BOUNDS.x1 + 0.02, ATRIUM_BOUNDS.z2 + 0.98, ATRIUM_BOUNDS.x2 + 0.98, ATRIUM_BOUNDS.z2 + 0.98);
+    addRailEdge(upperY, ATRIUM_BOUNDS.x1 + 0.02, ATRIUM_BOUNDS.z1 + 0.02, ATRIUM_BOUNDS.x1 + 0.02, ATRIUM_BOUNDS.z2 + 0.98);
+    addRailEdge(upperY, ATRIUM_BOUNDS.x2 + 0.98, ATRIUM_BOUNDS.z1 + 0.02, ATRIUM_BOUNDS.x2 + 0.98, ATRIUM_BOUNDS.z2 + 0.98);
+    // Floor 1 Ground Hall: south & east guardrails shielding the open Basement Stairwell pit (STAIR01)
+    addRailEdge(groundY, STAIR01_X1 + 0.04, STAIR_Z_MAX + 0.98, STAIR01_X2 + 0.96, STAIR_Z_MAX + 0.98);
+    addRailEdge(groundY, STAIR01_X2 + 0.96, STAIR_Z_MIN + 0.04, STAIR01_X2 + 0.96, STAIR_Z_MAX + 0.98);
 
     if (balusterTransforms.length > 0) {
       const balIM = new THREE.InstancedMesh(balusterGeo, railWoodMat, balusterTransforms.length);
@@ -1483,12 +1727,30 @@ export class MournhouseEngine3D {
     // Haunted Mansion Landmarks & Furniture across ALL 4 Floors (single source of truth in map.ts)
     MANSION_DECOR_PROPS.forEach((prop, idx) => {
       const mesh = createDecorProp(prop.kind, idx);
-      const yOffset =
-        prop.kind === 'portrait'
-          ? 1.66
-          : prop.kind === 'chandelier'
-          ? fh - 0.92
-          : 0;
+      let yOffset = 0;
+      if (prop.kind === 'portrait') {
+        yOffset = 1.66;
+      } else if (prop.kind === 'book_set') {
+        // WoodenTable_03 decor is 0.78m; Study interactive table is 0.80m
+        yOffset = prop.floor === UPPER_FLOOR && prop.x > 8 ? 0.80 : 0.78;
+      } else if (prop.kind === 'chandelier') {
+        const isAtriumGrand = prop.floor === GROUND_FLOOR && Math.abs(prop.x - 8.0) < 0.2;
+        if (isAtriumGrand) {
+          const upperCeilRelY = fh + fh - 0.23;
+          const dropLen = 1.55;
+          yOffset = upperCeilRelY - dropLen;
+          mesh.scale.setScalar(1.32);
+          const chain = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.022, 0.022, dropLen, 8),
+            new THREE.MeshStandardMaterial({ color: 0x1e1a17, metalness: 0.72, roughness: 0.5 })
+          );
+          chain.position.set(prop.x * cs, floorToY(prop.floor) + upperCeilRelY - dropLen * 0.5, prop.z * cs);
+          this.floorArch[prop.floor].add(chain);
+        } else {
+          yOffset = fh - 0.23;
+          mesh.scale.setScalar(0.9);
+        }
+      }
       mesh.position.set(prop.x * cs, floorToY(prop.floor) + yOffset, prop.z * cs);
       mesh.rotation.y = prop.rotY;
       if (prop.kind === 'grandfather_clock') {
@@ -1509,7 +1771,7 @@ export class MournhouseEngine3D {
     const warmPoolMat = new THREE.MeshBasicMaterial({
       map: this.textures.lightPoolWarm,
       transparent: true,
-      opacity: 0.52,
+      opacity: 0.16,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       polygonOffset: true,
@@ -1518,7 +1780,7 @@ export class MournhouseEngine3D {
     const coolPoolMat = new THREE.MeshBasicMaterial({
       map: this.textures.lightPoolMoon,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.14,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       polygonOffset: true,
@@ -1526,27 +1788,73 @@ export class MournhouseEngine3D {
     });
     const amberGlowMat = new THREE.SpriteMaterial({
       map: this.textures.sconceGlow,
-      color: 0xffb366,
+      color: 0xffa852,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.36,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
     const coldGlowMat = new THREE.SpriteMaterial({
       map: this.textures.sconceGlow,
-      color: 0x8dbce8,
+      color: 0x7baee0,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.28,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
 
     const bracketGeo = new THREE.BoxGeometry(0.12, 0.22, 0.12);
     const bulbGeo = new THREE.SphereGeometry(0.072, 6, 6);
-    const poolGeo = new THREE.PlaneGeometry(3.4, 3.4);
+    const poolGeo = new THREE.PlaneGeometry(2.3, 2.3);
+
+    const resolveSconceMount = (grid: number[][], sx: number, sz: number) => {
+      const gx = Math.floor(sx);
+      const gz = Math.floor(sz);
+      const fx = sx - gx;
+      const fz = sz - gz;
+      const isSolidWall = (tx: number, tz: number) => {
+        const v = grid[tz]?.[tx] ?? 1;
+        return v >= 1 && v <= 9 && v !== 7;
+      };
+      let mountX = sx * cs;
+      let mountZ = sz * cs;
+      let rotY = 0;
+
+      if (!isSolidWall(gx, gz)) {
+        if (fx < 0.3 && isSolidWall(gx - 1, gz)) {
+          mountX = gx * cs;
+          rotY = Math.PI / 2;
+        } else if (fx > 0.7 && isSolidWall(gx + 1, gz)) {
+          mountX = (gx + 1) * cs;
+          rotY = -Math.PI / 2;
+        } else if (fz < 0.3 && isSolidWall(gx, gz - 1)) {
+          mountZ = gz * cs;
+          rotY = 0;
+        } else if (fz > 0.7 && isSolidWall(gx, gz + 1)) {
+          mountZ = (gz + 1) * cs;
+          rotY = Math.PI;
+        }
+      } else {
+        if (fz < 0.3 && !isSolidWall(gx, gz - 1)) {
+          mountZ = gz * cs;
+          rotY = Math.PI;
+        } else if (fz > 0.7 && !isSolidWall(gx, gz + 1)) {
+          mountZ = (gz + 1) * cs;
+          rotY = 0;
+        } else if (fx < 0.3 && !isSolidWall(gx - 1, gz)) {
+          mountX = gx * cs;
+          rotY = -Math.PI / 2;
+        } else if (fx > 0.7 && !isSolidWall(gx + 1, gz)) {
+          mountX = (gx + 1) * cs;
+          rotY = Math.PI / 2;
+        }
+      }
+      return { mountX, mountZ, rotY };
+    };
 
     for (let f = 0; f < NUM_FLOORS; f++) {
       const fi = f as FloorIndex;
+      const floorGrid = world.floors[fi];
       const floorSconces = world.sconces.filter((s) => s.floor === fi);
       if (floorSconces.length === 0) continue;
       const targetGroup = this.floorArch[fi];
@@ -1558,39 +1866,54 @@ export class MournhouseEngine3D {
       const coolPoolMats: THREE.Matrix4[] = [];
 
       floorSconces.forEach((s) => {
-        const wx = s.x * cs;
-        const wz = s.z * cs;
         const baseY = floorToY(s.floor);
         const wy = baseY + 2.38;
+        const { mountX, mountZ, rotY } = resolveSconceMount(floorGrid, s.x, s.z);
+        const fwdX = Math.sin(rotY);
+        const fwdZ = Math.cos(rotY);
 
-        dummy.position.set(wx, wy - 0.12, wz);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        bracketMats.push(dummy.matrix.clone());
+        const sconceGlb = cloneSconceGlb(s.color);
+        let glowX = s.x * cs;
+        let glowZ = s.z * cs;
+        if (sconceGlb) {
+          sconceGlb.position.set(mountX, wy - 0.16, mountZ);
+          sconceGlb.rotation.y = rotY;
+          targetGroup.add(sconceGlb);
+          glowX = mountX + fwdX * 0.21;
+          glowZ = mountZ + fwdZ * 0.21;
+        } else {
+          const wx = s.x * cs;
+          const wz = s.z * cs;
+          dummy.position.set(wx, wy - 0.12, wz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          bracketMats.push(dummy.matrix.clone());
 
-        dummy.position.set(wx, wy, wz);
-        dummy.updateMatrix();
-        if (s.color === 'amber') amberBulbMats.push(dummy.matrix.clone());
-        else coldBulbMats.push(dummy.matrix.clone());
+          dummy.position.set(wx, wy, wz);
+          dummy.updateMatrix();
+          if (s.color === 'amber') amberBulbMats.push(dummy.matrix.clone());
+          else coldBulbMats.push(dummy.matrix.clone());
+        }
 
-        dummy.position.set(wx, baseY + 0.017, wz);
+        dummy.position.set(mountX + fwdX * 0.35, baseY + 0.017, mountZ + fwdZ * 0.35);
         dummy.rotation.set(-Math.PI / 2, 0, 0);
+        dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         if (s.color === 'amber') warmPoolMats.push(dummy.matrix.clone());
         else coolPoolMats.push(dummy.matrix.clone());
 
         const glow = new THREE.Sprite(s.color === 'amber' ? amberGlowMat : coldGlowMat);
-        glow.position.set(wx, wy, wz);
-        glow.scale.set(1.15, 1.15, 1);
+        glow.position.set(glowX, wy - 0.02, glowZ);
+        glow.scale.set(0.72, 0.72, 1);
         targetGroup.add(glow);
 
         this.sconceBulbMeshes.push({
           glow,
           floor: s.floor,
-          x: wx,
+          x: glowX,
           y: wy,
-          z: wz,
+          z: glowZ,
           phase: s.phase,
           color: s.color,
           intensity: s.intensity,
@@ -1616,7 +1939,7 @@ export class MournhouseEngine3D {
     const cs = CELL_SIZE;
     world.fixtures.forEach((f) => {
       if (f.type === 'exit_door') return;
-      const mesh = createFixtureMesh(f.type, f.opened, this.textures);
+      const mesh = createFixtureMesh(f.type, f.opened, this.textures, f.uid, f.sectionsOpened);
       mesh.position.set(f.x * cs, floorToY(f.floor), f.z * cs);
       mesh.rotation.y = f.rotationY;
       this.floorDyn[f.floor].add(mesh);
@@ -1644,11 +1967,105 @@ export class MournhouseEngine3D {
     });
   }
 
+  private buildCandles(world: WorldState): void {
+    const cs = CELL_SIZE;
+    world.candles.forEach((c) => {
+      const { group, flame, halo } = createCandleMesh(c.lit);
+      const wx = c.x * cs;
+      const wy = floorToY(c.floor) + c.yOffset;
+      const wz = c.z * cs;
+      group.position.set(wx, wy, wz);
+      this.floorDyn[c.floor].add(group);
+      this.candleMeshes.set(c.uid, { group, flame, halo, floor: c.floor, x: wx, y: wy + 0.3, z: wz });
+    });
+  }
+
+  private buildWallCodeClue(world: WorldState): void {
+    if (this.wallCodeMesh) {
+      this.wallCodeMesh.parent?.remove(this.wallCodeMesh);
+      this.wallCodeMesh.geometry.dispose();
+      const mat = this.wallCodeMesh.material as THREE.MeshStandardMaterial;
+      mat.map?.dispose();
+      mat.dispose();
+      this.wallCodeMesh = null;
+    }
+    const wc = world.wallCodeClue;
+    if (!wc) return;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      // Subtle dark smudge / chalk backing so digits stay readable against wallpaper, stone, or wood
+      const grad = ctx.createRadialGradient(256, 128, 18, 256, 128, 210);
+      grad.addColorStop(0, 'rgba(14, 11, 9, 0.72)');
+      grad.addColorStop(1, 'rgba(14, 11, 9, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 512, 256);
+
+      // Eerie scratched chalk/paint border marks
+      ctx.strokeStyle = 'rgba(218, 200, 165, 0.32)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(56, 54);
+      ctx.lineTo(454, 48);
+      ctx.moveTo(62, 208);
+      ctx.lineTo(448, 214);
+      ctx.stroke();
+
+      ctx.font = 'bold 28px Georgia, serif';
+      ctx.fillStyle = 'rgba(215, 192, 152, 0.85)';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('DOOR CODE', 256, 76);
+
+      // Scrawled slightly crooked 4-digit horror code
+      ctx.font = 'bold 116px "Courier New", monospace';
+      const digits = world.exitDoorCode.split('');
+      digits.forEach((d, idx) => {
+        const dx = 112 + idx * 96;
+        const dy = 152 + ((idx % 2 === 0 ? -1 : 1) * 4);
+        ctx.save();
+        ctx.translate(dx, dy);
+        ctx.rotate((idx - 1.5) * 0.035);
+        ctx.fillStyle = 'rgba(120, 18, 16, 0.78)';
+        ctx.fillText(d, 3, 4);
+        ctx.fillStyle = 'rgba(242, 224, 188, 0.94)';
+        ctx.fillText(d, 0, 0);
+        ctx.restore();
+      });
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex,
+      transparent: true,
+      roughness: 0.9,
+      metalness: 0.0,
+      emissive: new THREE.Color(0x2d2419),
+      emissiveMap: tex,
+      emissiveIntensity: 0.35,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.48), mat);
+    const cs = CELL_SIZE;
+    mesh.position.set(wc.x * cs, floorToY(wc.floor) + 1.48, wc.z * cs);
+    mesh.rotation.y = wc.rotY;
+    this.floorArch[wc.floor].add(mesh);
+    this.wallCodeMesh = mesh;
+  }
+
   private buildItems(world: WorldState): void {
     const cs = CELL_SIZE;
     world.items.forEach((it) => {
       const mesh = createItemMesh(it.itemId, false);
-      mesh.position.set(it.x * cs, floorToY(it.floor), it.z * cs);
+      mesh.position.set(it.x * cs, floorToY(it.floor) + (it.yOffset ?? 0), it.z * cs);
       mesh.rotation.y = it.bobSeed * 1.7 + 0.55;
       mesh.visible = !it.hiddenIn && it.uid !== world.player.heldItemUid;
       this.floorDyn[it.floor].add(mesh);
@@ -1665,7 +2082,16 @@ export class MournhouseEngine3D {
     this.currentViewItemId = itemId;
     if (itemId) {
       const vm = createItemMesh(itemId, true);
-      if (itemId.includes('key')) {
+      if (itemId === 'gun') {
+        vm.scale.setScalar(1.08);
+        vm.rotation.set(0.06, -0.06, 0.02);
+        vm.position.set(0.01, 0.03, -0.03);
+      } else if (itemId === 'hammer') {
+        // Grip lower wooden shaft inside right fist; forged steel head & curved claw framed clearly forward!
+        vm.scale.setScalar(0.94);
+        vm.rotation.set(-0.22, 0.62, 0.14);
+        vm.position.set(0.0, 0.04, -0.01);
+      } else if (itemId.includes('key')) {
         // Classic pinch presentation matching reference brass key silhouette!
         vm.scale.setScalar(0.86);
         vm.rotation.set(0.32, 0.45, 0.65);
@@ -1702,7 +2128,7 @@ export class MournhouseEngine3D {
     const inEscapeCam = csState.kind === 'escape';
     // Smart 4-floor culling: cuts fragments & draw calls when away from stair shafts/atrium
     const nearStair01 = p.x >= 8.5 && p.x <= 12.5 && p.z >= 3.0 && p.z <= 9.5;
-    const nearStair12OrAtrium = p.x >= 5.0 && p.x <= 10.5 && p.z >= 3.0 && p.z <= 11.5;
+    const nearStair12OrAtrium = p.x >= 5.0 && p.x <= 12.8 && p.z >= 3.0 && p.z <= 12.8;
     const nearStair23 = p.x >= 9.0 && p.x <= 13.5 && p.z >= 3.0 && p.z <= 10.0;
     const showF0 = inJumpscareCam || p.floor === BASEMENT_FLOOR || (p.floor === GROUND_FLOOR && nearStair01);
     const showF1 =
@@ -1732,9 +2158,9 @@ export class MournhouseEngine3D {
       const t = csProgress; // 0 -> 1 over 2.55s
       const standEase = t < 0.35 ? 0 : Math.pow((t - 0.35) / 0.65, 2) * (3 - 2 * ((t - 0.35) / 0.65));
       const masterBed = world.fixtures.find((f) => f.uid === 'bed_master');
-      const bedX = (masterBed?.x ?? 4.25) * cs;
-      const bedY = floorToY(UPPER_FLOOR) + 1.08;
-      const bedZ = ((masterBed?.z ?? 12.25) - 0.32) * cs;
+      const bedX = (masterBed?.x ?? 4.38) * cs;
+      const bedY = floorToY(UPPER_FLOOR) + 1.18;
+      const bedZ = ((masterBed?.z ?? 12.5) - 0.32) * cs;
       const endX = p.x * cs;
       const endY = p.y + 1.66;
       const endZ = p.z * cs;
@@ -1821,21 +2247,53 @@ export class MournhouseEngine3D {
       let targetRoll = 0;
 
       if (hideFix) {
+        const floorGrid = world.floors[hideFix.floor];
+        const clampOutwardStep = (ox: number, oz: number, dirX: number, dirZ: number, desiredMeters: number): [number, number] => {
+          let safeDist = 0;
+          for (let d = 0.25; d <= desiredMeters; d += 0.12) {
+            const tx = ox + (dirX * d) / cs;
+            const tz = oz + (dirZ * d) / cs;
+            const ix = Math.floor(tx);
+            const iz = Math.floor(tz);
+            const tile = floorGrid?.[iz]?.[ix];
+            if (tile === 0 || tile === 13 || tile === 11) {
+              safeDist = d;
+            } else {
+              break;
+            }
+          }
+          return [
+            (ox + (dirX * safeDist) / cs) * cs,
+            (oz + (dirZ * safeDist) / cs) * cs,
+          ];
+        };
+
         if (hideFix.type === 'bed') {
-          targetEyeOffset = 0.24;
-          targetRoll = Math.sin(timeSec * 1.15) * 0.025;
-          targetX = (hideFix.x + Math.cos(p.angle) * 0.18) * cs;
-          targetZ = (hideFix.z + Math.sin(p.angle) * 0.18) * cs;
+          const isSofa = hideFix.uid.includes('sofa') || hideFix.uid.includes('settee');
+          targetEyeOffset = isSofa ? 0.44 : 0.24;
+          targetRoll = Math.sin(timeSec * 1.15) * 0.018;
+          // Push camera cleanly past bed/sofa skirt lip (1.18m beds / 0.96m sofas) so zero rail or headboard blocks sight!
+          const [cx, cz] = clampOutwardStep(hideFix.x, hideFix.z, Math.cos(p.angle), Math.sin(p.angle), isSofa ? 0.96 : 1.18);
+          targetX = cx;
+          targetZ = cz;
         } else if (hideFix.type === 'table') {
-          targetEyeOffset = 0.46;
-          targetRoll = Math.sin(timeSec * 1.25) * 0.018;
-          targetX = (hideFix.x + Math.cos(p.angle) * 0.12) * cs;
-          targetZ = (hideFix.z + Math.sin(p.angle) * 0.12) * cs;
+          targetEyeOffset = 0.48;
+          targetRoll = Math.sin(timeSec * 1.25) * 0.016;
+          const [cx, cz] = clampOutwardStep(hideFix.x, hideFix.z, Math.cos(p.angle), Math.sin(p.angle), 0.78);
+          targetX = cx;
+          targetZ = cz;
         } else {
           targetEyeOffset = 1.48;
-          targetRoll = Math.sin(timeSec * 1.0) * 0.01;
-          targetX = (hideFix.x + Math.sin(hideFix.rotationY) * 0.28) * cs;
-          targetZ = (hideFix.z + Math.cos(hideFix.rotationY) * 0.28) * cs;
+          targetRoll = Math.sin(timeSec * 1.0) * 0.009;
+          const [cx, cz] = clampOutwardStep(
+            hideFix.x,
+            hideFix.z,
+            Math.sin(hideFix.rotationY),
+            Math.cos(hideFix.rotationY),
+            0.94
+          );
+          targetX = cx;
+          targetZ = cz;
         }
       }
 
@@ -1901,19 +2359,31 @@ export class MournhouseEngine3D {
       this.clockPendulums[i].position.x = pendSwing;
     }
 
-    // Permanent infinite warm-golden flashlight beam!
+    // Focused directional survival-horror torch beam + close bounce spill!
     const forceFlash = csState.kind === 'caught' || csState.kind === 'die';
-    const flareBoost = p.flareFlash * 1.6;
+    const flareBoost = p.flareFlash * 1.4;
     const beamActive = true;
-    this.hemiLight.intensity = this.baseHemiIntensity + flareBoost;
-    this.flashlight.intensity = this.flashlightBaseIntensity + flareBoost * 10;
-    this.flashlightSpill.intensity = this.flashlightBaseIntensity * 0.31 + flareBoost * 4;
+    const isHiding = Boolean(p.hidingInFixtureUid && !inJumpscareCam && !inEscapeCam);
+    this.hemiLight.intensity = this.baseHemiIntensity + flareBoost * 0.6;
+    this.flashlight.intensity = this.flashlightBaseIntensity * (isHiding ? 0.42 : 1.0) + flareBoost * 10;
+    this.flashlightSpill.intensity = this.flashlightBaseIntensity * (isHiding ? 0.22 : 0.16) + flareBoost * 2.2;
     this.flashlightBeamMesh.visible = beamActive && !p.hidingInFixtureUid;
-    this.flashlightBeamMat.uniforms.uOpacity.value = forceFlash ? 0.28 : 0.24;
+    this.flashlightBeamMat.uniforms.uOpacity.value = forceFlash ? 0.26 : 0.18;
+    this.flashlightBeamMat.uniforms.uTime.value = timeSec;
 
-    // Throttled warm tungsten flickering PointLights (update every 4th frame for crisp high-FPS mobile play!)
+    // Bright eye-adaptation bounce light while hiding under beds, tables, or inside wardrobes so the room is unmistakably clear!
+    const hidingFixObj = isHiding ? world.fixtures.find((f) => f.uid === p.hidingInFixtureUid) ?? null : null;
+    this.underBedLight.visible = Boolean(hidingFixObj);
+    if (hidingFixObj) {
+      this.underBedLight.position.set(camX + Math.cos(p.angle) * 0.75, camY + 0.22, camZ + Math.sin(p.angle) * 0.75);
+      this.underBedLight.intensity = hidingFixObj.type === 'wardrobe' ? 5.2 : 9.2;
+    } else {
+      this.underBedLight.intensity = 0;
+    }
+
+    // Throttled flickering PointLights for nearby sconces
     this.renderFrameCounter += 1;
-    if (this.currentQuality === 'high' && !this.isSoftwareGl && this.sconceBulbMeshes.length > 0 && this.renderFrameCounter % 4 === 0) {
+    if (this.currentQuality !== 'low' && this.sconceBulbMeshes.length > 0 && this.renderFrameCounter % 4 === 0) {
       this._sconceDistIdx.length = 0;
       for (let i = 0; i < this.sconceBulbMeshes.length; i++) {
         const s = this.sconceBulbMeshes[i];
@@ -1923,20 +2393,57 @@ export class MournhouseEngine3D {
         this._sconceDistIdx.push({ dist: dx * dx + dy * dy + dz * dz, idx: i });
       }
       this._sconceDistIdx.sort((a, b) => a.dist - b.dist);
+      const activeLights = this.currentQuality === 'high' ? this.sconceLights.length : Math.min(2, this.sconceLights.length);
       for (let k = 0; k < this.sconceLights.length; k++) {
         const pl = this.sconceLights[k];
-        const entry = this._sconceDistIdx[k];
+        const entry = k < activeLights ? this._sconceDistIdx[k] : undefined;
         if (!entry || entry.dist > 140) {
           pl.visible = false;
           pl.intensity = 0;
           continue;
         }
         const s = this.sconceBulbMeshes[entry.idx];
-        const flick = 0.86 + Math.sin(timeSec * 8.4 + s.phase) * 0.1 + Math.sin(timeSec * 19.3 + s.phase * 2) * 0.05;
+        const flick = 0.86 + Math.sin(timeSec * 8.4 + s.phase) * 0.1 + Math.sin(timeSec * 19.3 + s.phase * 2) * 0.04;
         pl.visible = true;
-        pl.color.setHex(s.color === 'amber' ? 0xffae5e : 0x9ac4f0);
+        pl.color.setHex(s.color === 'amber' ? 0xffb466 : 0x99c4f2);
         pl.position.set(s.x, s.y - 0.15, s.z);
-        pl.intensity = s.intensity * 4.8 * flick;
+        pl.intensity = s.intensity * 2.8 * flick;
+      }
+    }
+
+    // Update interactive mansion candles (flames + flickering warm PointLights that brighten rooms when lit!)
+    if (this.candleMeshes.size > 0) {
+      this._candleDistIdx.length = 0;
+      for (let i = 0; i < world.candles.length; i++) {
+        const c = world.candles[i];
+        const rec = this.candleMeshes.get(c.uid);
+        if (!rec) continue;
+        rec.flame.visible = c.lit;
+        rec.halo.visible = c.lit;
+        if (c.lit) {
+          const cf = 0.88 + Math.sin(timeSec * 11.2 + i * 2.1) * 0.08 + Math.sin(timeSec * 23.7 + i) * 0.04;
+          rec.flame.scale.set(1, cf, 1);
+          rec.halo.scale.setScalar(0.92 + cf * 0.14);
+          const dx = rec.x - camX;
+          const dy = (rec.y - camY) * 1.6;
+          const dz = rec.z - camZ;
+          this._candleDistIdx.push({ dist: dx * dx + dy * dy + dz * dz, uid: c.uid });
+        }
+      }
+      this._candleDistIdx.sort((a, b) => a.dist - b.dist);
+      for (let k = 0; k < this.candleLights.length; k++) {
+        const cl = this.candleLights[k];
+        const entry = this._candleDistIdx[k];
+        if (!entry || entry.dist > 220) {
+          cl.visible = false;
+          cl.intensity = 0;
+          continue;
+        }
+        const rec = this.candleMeshes.get(entry.uid)!;
+        const flick = 0.86 + Math.sin(timeSec * 10.6 + k * 1.9) * 0.1 + Math.sin(timeSec * 21.4 + k) * 0.04;
+        cl.visible = true;
+        cl.position.set(rec.x, rec.y + 0.14, rec.z);
+        cl.intensity = 15.5 * flick;
       }
     }
 
@@ -1998,10 +2505,13 @@ export class MournhouseEngine3D {
         continue;
       }
       if (f.type === 'drawer_cabinet') {
-        const tray = mesh.getObjectByName('drawer_tray');
-        if (tray) {
-          const targetZ = f.opened ? 0.56 : 0.02;
-          tray.position.z += (targetZ - tray.position.z) * 0.22;
+        const sections = getDrawerSections(f);
+        for (let sec = 0; sec < 3; sec++) {
+          const tray = mesh.getObjectByName(`drawer_tray_${sec}`);
+          if (tray) {
+            const targetZ = sections[sec] ? 0.34 : 0.0;
+            tray.position.z += (targetZ - tray.position.z) * 0.22;
+          }
         }
         continue;
       }
@@ -2024,9 +2534,13 @@ export class MournhouseEngine3D {
           lid.position.y += (0.42 - lid.position.y) * 0.15;
           lid.position.z += (0.64 - lid.position.z) * 0.15;
         } else if (f.type === 'chest') {
-          lid.rotation.x += (-1.25 - lid.rotation.x) * 0.15;
-          lid.position.y += (0.78 - lid.position.y) * 0.15;
-          lid.position.z += (-0.34 - lid.position.z) * 0.15;
+          if (lid.userData.isGlbHinge) {
+            lid.rotation.x += (-1.62 - lid.rotation.x) * 0.16;
+          } else {
+            lid.rotation.x += (-1.25 - lid.rotation.x) * 0.15;
+            lid.position.y += (0.78 - lid.position.y) * 0.15;
+            lid.position.z += (-0.34 - lid.position.z) * 0.15;
+          }
         }
       }
     }
@@ -2042,21 +2556,32 @@ export class MournhouseEngine3D {
       const visible = !it.hiddenIn && it.uid !== p.heldItemUid;
       rec.group.visible = visible;
       if (visible) {
+        let renderX = it.x * cs;
+        let renderZ = it.z * cs;
         let trayElevation = 0;
         let inDrawerRot: number | null = null;
-        for (const f of world.fixtures) {
-          if (f.type !== 'drawer_cabinet' || !f.opened || f.floor !== it.floor) continue;
-          const trayX = f.x + Math.sin(f.rotationY) * DRAWER_TRAY_OFFSET;
-          const trayZ = f.z + Math.cos(f.rotationY) * DRAWER_TRAY_OFFSET;
-          if (Math.hypot(it.x - trayX, it.z - trayZ) < 0.32) {
-            trayElevation = 0.55;
-            inDrawerRot = f.rotationY + Math.PI / 2;
-            break;
+        const sectionHeights = [0.82, 0.52, 0.22] as const;
+        if (it.yOffset === undefined) {
+          for (const f of world.fixtures) {
+            if (f.type !== 'drawer_cabinet' || !f.opened || f.floor !== it.floor) continue;
+            const trayX = f.x + Math.sin(f.rotationY) * DRAWER_TRAY_OFFSET;
+            const trayZ = f.z + Math.cos(f.rotationY) * DRAWER_TRAY_OFFSET;
+            if (Math.hypot(it.x - trayX, it.z - trayZ) < 0.38) {
+              const sec = (it.hiddenSection === 0 || it.hiddenSection === 1 || it.hiddenSection === 2 ? it.hiddenSection : 1) as 0 | 1 | 2;
+              const fixMesh = this.fixtureMeshes.get(f.uid);
+              const trayObj = fixMesh?.getObjectByName(`drawer_tray_${sec}`);
+              const liveLocalZ = (trayObj ? trayObj.position.z : 0.34) + 0.11;
+              renderX = f.x * cs + Math.sin(f.rotationY) * liveLocalZ;
+              renderZ = f.z * cs + Math.cos(f.rotationY) * liveLocalZ;
+              trayElevation = sectionHeights[sec];
+              inDrawerRot = f.rotationY + Math.PI / 2;
+              break;
+            }
           }
         }
-        rec.group.position.set(it.x * cs, floorToY(it.floor) + trayElevation, it.z * cs);
+        rec.group.position.set(renderX, floorToY(it.floor) + (inDrawerRot !== null ? trayElevation : it.yOffset ?? 0), renderZ);
         rec.group.rotation.y = inDrawerRot !== null ? inDrawerRot : it.bobSeed * 1.7 + 0.55;
-        rec.group.scale.setScalar(inDrawerRot !== null ? 0.88 : 1.0);
+        rec.group.scale.setScalar(inDrawerRot !== null ? 0.84 : 1.0);
       }
     }
     this.itemMeshes.forEach((rec, uid) => {
@@ -2066,42 +2591,42 @@ export class MournhouseEngine3D {
       }
     });
 
-    // Dual first-person hand sway (left knit-sleeved flashlight always active unless hiding/cutscene; right hand rises smoothly when holding an item!)
+    // Dual first-person hand sway (left hand grips flashlight unless hiding/cutscene; right hand rises smoothly when holding an item!)
     const inCutscene = csState.kind !== 'none';
-    this.leftFlashlightRig.root.visible = !p.hidingInFixtureUid && !inCutscene;
-    if (this.leftFlashlightRig.root.visible) {
-      const breathL = Math.sin(timeSec * 1.7) * 0.004;
-      const swayLX = Math.cos(p.bobPhase * 0.5) * 0.006;
-      const swayLY = Math.sin(p.bobPhase) * 0.008 + breathL;
-      this.leftFlashlightRig.root.position.set(-0.23 + swayLX, -0.19 + swayLY, -0.49);
-      this.leftFlashlightRig.root.rotation.x = p.screenShake > 0.05 ? Math.sin(timeSec * 26) * 0.035 : 0;
-      this.flashlightBeamMesh.position.set(-0.16 + swayLX * 0.8, -0.15 + swayLY * 0.8, -0.6);
-    }
-
+    const handsVisible = !p.hidingInFixtureUid && !inCutscene;
     const heldItem = p.heldItemUid ? world.items.find((i) => i.uid === p.heldItemUid) : null;
-    const showRightHand = Boolean(heldItem && !p.hidingInFixtureUid && !inCutscene);
+    const showRightHand = Boolean(heldItem && handsVisible);
     this.syncHeldViewModel(showRightHand && heldItem ? heldItem.itemId : null);
     this.viewSwingTimer = Math.max(0, this.viewSwingTimer - dt);
     const targetRightShow = showRightHand ? 1 : 0;
     this.rightHandShowAmt += (targetRightShow - this.rightHandShowAmt) * (1 - Math.exp(-16 * dt));
-    this.rightHeldRig.root.visible = this.rightHandShowAmt > 0.03;
-    if (this.rightHeldRig.root.visible) {
-      const swingLift = Math.sin((this.viewSwingTimer / 0.22) * Math.PI) * 0.035;
-      const breathR = Math.sin(timeSec * 1.7 + 1.1) * 0.004;
-      const baseRY = THREE.MathUtils.lerp(-0.56, -0.23, this.rightHandShowAmt);
-      this.rightHeldRig.root.position.set(
-        0.28 + Math.cos(p.bobPhase * 0.5 + 0.6) * 0.007,
-        baseRY + Math.sin(p.bobPhase + 0.5) * 0.01 + swingLift + breathR,
-        -0.44 - swingLift * 0.4
-      );
-      this.rightHeldRig.root.rotation.x = p.screenShake > 0.05 ? Math.sin(timeSec * 24) * 0.04 : 0;
+    const swingLift = Math.sin((this.viewSwingTimer / 0.22) * Math.PI) * 0.035;
+    const gunRecoilAmt = heldItem?.itemId === 'gun' ? p.gunRecoil : 0;
+    if (this.currentViewMesh && heldItem?.itemId === 'gun') {
+      this.currentViewMesh.rotation.x = 0.06 + gunRecoilAmt * 0.42;
+      this.currentViewMesh.position.z = -0.03 + gunRecoilAmt * 0.065;
+    }
+    this.dualFpHandsRig.update({
+      visible: handsVisible,
+      timeSec,
+      bobPhase: p.bobPhase,
+      screenShake: Math.max(p.screenShake, gunRecoilAmt * 0.4),
+      rightHandShowAmt: this.rightHandShowAmt,
+      swingLift: swingLift + gunRecoilAmt * 0.02,
+    });
+    if (handsVisible) {
+      this.dualFpHandsRig.getTorchLensCameraPos(this._flashPos);
+      this.flashlightBeamMesh.position.copy(this._flashPos);
+      this._beamDir.subVectors(this.flashlightTarget.position, this._flashPos).normalize();
+      this.flashlightBeamMesh.quaternion.setFromUnitVectors(this._beamFwdZ, this._beamDir);
     }
 
     // 8. Realistic Granny sculpted rig: silky smoothing, caught/die lunge, OR menacing doorway silhouette during Escape!
     const e = world.entity;
     const inJumpscare = csState.kind === 'caught' || csState.kind === 'die';
     const inEscapeGranny = csState.kind === 'escape' && world.settings.entityEnabled;
-    this.entityRig.root.visible = inJumpscare || inEscapeGranny || (world.settings.entityEnabled && e.mode !== 'disabled');
+    this.entityRig.root.visible =
+      inJumpscare || inEscapeGranny || (world.settings.entityEnabled && e.mode !== 'disabled' && e.mode !== 'stunned');
     if (this.entityRig.root.visible) {
       if (inEscapeGranny) {
         this.entityRig.root.position.set(EXIT_CENTER_X * cs, floorToY(GROUND_FLOOR), (EXIT_DOOR_Z - 0.2) * cs);
